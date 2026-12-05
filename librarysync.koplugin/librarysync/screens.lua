@@ -13,6 +13,7 @@ local conflicts = require("librarysync/conflicts")
 local estimate = require("librarysync/estimate")
 local wishlist = require("librarysync/wishlist")
 local update = require("librarysync/update")
+local ondemand = require("librarysync/ondemand")
 
 return function(LS, ctx)
 
@@ -425,6 +426,91 @@ function LS:checkUpdateNow()
             self:showUpdate()
         end)
     end)
+end
+
+
+-------------------------------------------------------------------------------
+-- Browse only (v2.8): listed in the Library, downloaded only when opened
+-------------------------------------------------------------------------------
+
+local OD_LABEL = { pdf = "PDF", cbz = "CBZ", epub = "EPUB", kepub = "KEPUB", azw3 = "AZW3", mobi = "MOBI" }
+
+function LS:browseOnlyMenu()
+    local items = {}
+    for _i, ext in ipairs(ondemand.FORMATS) do
+        items[#items + 1] = {
+            text = T(_("%1 files"), OD_LABEL[ext] or ext:upper()), keep_menu_open = true,
+            checked_func = function() return self:get("ondemand_formats", ondemand.DEFAULT_FORMATS)[ext] == true end,
+            callback = function()
+                local cur = {}
+                for k, v in pairs(self:get("ondemand_formats", ondemand.DEFAULT_FORMATS)) do cur[k] = v end
+                cur[ext] = not cur[ext] or nil
+                self:set("ondemand_formats", cur)
+            end,
+        }
+    end
+    items[#items].separator = true
+    items[#items + 1] = {
+        text = _("Files from Telegram channels"), keep_menu_open = true,
+        help_text = _("Files the Library got from a Telegram channel or group. Needs a Library that names the source of a file (library:source); with an older one, use the format switches above."),
+        checked_func = function() return self:get("ondemand_telegram", true) end,
+        callback = function() self:set("ondemand_telegram", not self:get("ondemand_telegram", true)) end,
+    }
+    items[#items + 1] = {
+        text = _("Browse-only folders…"),
+        help_text = _("Folders to sync: set a folder to Browse only and none of its books download on their own."),
+        callback = function() self:chooseFolders() end,
+    }
+    items[#items + 1] = {
+        text_func = function()
+            local n = 0
+            for _k in pairs(util.load_table(self:dataPath("ondemand")) or {}) do n = n + 1 end
+            return T(_("Books you set yourself: %1"), n)
+        end,
+        callback = function() self:showBrowseOnly() end,
+    }
+    items[#items + 1] = {
+        text_func = function()
+            local cfg = self:config()
+            local cat = util.load_table(cfg.catalog_path)
+            if not cat then return _("Not on this device: run a sync first") end
+            local n, bytes = ondemand.waiting(cfg, cat, util.load_table(self.state_path) or {})
+            return T(_("Not on this device: %1 books, %2"), n, ondemand.size_text(bytes) ~= "" and ondemand.size_text(bytes) or "0 MB")
+        end,
+        keep_menu_open = true,
+        help_text = _("Browse-only books are in the Library list with ☁ and their size. Tap one and choose Download and open. Long-press a downloaded one and choose Remove download to free the space again."),
+        callback = function(tm) if tm and tm.updateItems then tm:updateItems() end end,
+    }
+    return items
+end
+
+--- Books marked browse only or "always sync" by hand: tap to clear the mark.
+function LS:showBrowseOnly()
+    local cfg = self:config()
+    local cat = util.load_table(cfg.catalog_path) or {}
+    local list = {}
+    for key, mark in pairs(ondemand.marks(cfg)) do
+        local b = extras.book_of(cat, key)
+        list[#list + 1] = { key = key, mark = mark, title = b and b.title or key }
+    end
+    table.sort(list, function(a, b) return tostring(a.title):lower() < tostring(b.title):lower() end)
+    local items, close = {}, nil
+    for _i, e in ipairs(list) do
+        items[#items + 1] = {
+            text = (e.mark == "browse" and "☁ " or "⟳ ") .. tostring(e.title),
+            mandatory = e.mark == "browse" and _("browse only") or _("always synced"),
+            callback = function()
+                ondemand.set_mark(cfg, e.key, nil)
+                if close then close() end
+                self:showBrowseOnly()
+            end,
+        }
+    end
+    if #items == 0 then
+        items[1] = { text = _("No books set by hand. Long-press a book in the Library and choose Browse only (or Sync it again for a PDF you want with every sync).") }
+    end
+    local _m
+    _m, close = self:listMenu(_("Browse only: set by hand"), _("Tap a book to go back to the general rule"), items)
 end
 
 end

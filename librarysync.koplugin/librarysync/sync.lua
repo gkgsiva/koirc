@@ -10,6 +10,7 @@ local conflicts = require("librarysync/conflicts")
 local wishlist = require("librarysync/wishlist")
 local update = require("librarysync/update")
 local progressmod = require("librarysync/progress")
+local ondemand = require("librarysync/ondemand")
 
 local M = {}
 
@@ -83,6 +84,7 @@ function M.book_files(cfg, page_url, book)
             local fname = util.url_decode(path:match("([^/]+)$") or "")
             if fname == "" or fname:match("^%d+$") then fname = book.title end
             if cfg.series_in_names ~= false then fname = M.series_name(fname, sname, snum) end
+            local source, on_demand = ondemand.from_link(link)
             out[#out + 1] = {
                 key = id and ("dl" .. id) or path,
                 name = util.safe_name(fname, "book"),
@@ -90,6 +92,7 @@ function M.book_files(cfg, page_url, book)
                 size = tonumber(link.length),
                 series = sname, number = snum, title = book.title, folders = folders,
                 ext = M.ext_of(path, link.type),
+                source = source, on_demand = on_demand,
             }
         end
     end
@@ -993,7 +996,7 @@ function M.run(cfg)
                 auto_removed = res.auto_removed, meta = res.meta_paths and #res.meta_paths or nil,
                 next_queued = res.next_queued, status_unsupported = res.status_unsupported,
                 deferred = res.deferred, conflicts = res.conflicts, wish = res.wish,
-                wish_arrived = res.wish_arrived, resumed = res.resumed,
+                wish_arrived = res.wish_arrived, resumed = res.resumed, browse_only = res.browse_only,
             })
         end
         return res
@@ -1106,6 +1109,11 @@ function M.run(cfg)
                 end
             end
         end
+        -- browse-only books (PDFs, Telegram files, books you marked): only when you open one.
+        -- "Download everything in this folder" (cfg.only) asked for all of them.
+        local od = cfg.only and {} or ondemand.keys(cfg, folders, cat)
+        ondemand.drop(folders, od)
+        if cat then res.browse_only = ondemand.waiting(cfg, cat, state, od) end
         items = M.plan(folders, cfg.base)
         if not cfg.only then
             -- what an earlier sync left unfinished or failed (a quick sync would not see it again)
@@ -1114,7 +1122,8 @@ function M.run(cfg)
                 local have = {}
                 for _, it in ipairs(items) do have[it.key] = true end
                 for _, it in ipairs(old.items) do
-                    if not have[it.key] and ((state.pending or {})[it.key] or (state.failed or {})[it.key]) then
+                    if not have[it.key] and not od[it.key]
+                       and ((state.pending or {})[it.key] or (state.failed or {})[it.key]) then
                         items[#items + 1] = it
                         have[it.key] = true
                     end
