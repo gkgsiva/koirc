@@ -27,6 +27,11 @@ if TG:
     FILES[9] = ("Notes.pdf", b"Q" * 900)
     ADDED += [8, 9]
     FOLDERS[11][1].extend([8, 9])
+TG9 = "tg9" in MODES            # v2.9: a messy-named Telegram PDF from another group, with a cover
+if TG9:
+    FILES[10] = ("The_Martian_final (2).pdf", b"M" * 2200)
+    ADDED += [10]
+    FOLDERS[11][1].append(10)
 ACQ = "http://opds-spec.org/acquisition"
 
 def feed(entries, extra=""):
@@ -40,6 +45,8 @@ def book(i):
     if V23 and i == 6:
         cat = '<calibre:series>Dune Saga</calibre:series><calibre:series_index>2.0</calibre:series_index>'
     extra = ""
+    if i == 10:
+        extra += '<link rel="http://opds-spec.org/image" href="/covers/1.jpg" type="image/jpeg"/>'
     if V23:
         if STATUS.get(i):
             extra += f"<library:status>{STATUS[i]}</library:status>"
@@ -56,7 +63,10 @@ def book(i):
         lib += f'<library:last_read>{prog[1]}</library:last_read>'
     return (f'<entry><title>{n}</title><summary type="text">About {n}</summary><updated>2026-11-0{i}T00:00:00Z</updated>{au}<id>urn:b{i}</id>{cat}{folders}{lib}{extra}<link rel="{ACQ}" href="/opds/files/{i}/{quote(n)}" '
             f'type="{"application/pdf" if n.endswith(".pdf") else "application/epub+zip"}"'
-            + (' library:source="telegram"' if i == 8 else "")
+            + (' library:source="telegram"' if i in (8, 10) else "")
+            # v2.9 (Library v1.58.0): the Telegram group and the file's own page count
+            + (' library:group="mybooks" library:pages="12"' if i == 8 else "")
+            + (' library:group="pdfgroup"' if i == 10 else "")
             + (f' length="{len(d)}"' if d and i != 2 else "") + "/></entry>")
 
 POSITIONS = []
@@ -138,6 +148,11 @@ class H(BaseHTTPRequestHandler):
         if p.startswith("/api/downloads/") and p.endswith("/position"):
             i = int(p.split("/")[3])
             body = POS_JSON.get(i, '{}').encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+            return
+        if p.startswith("/api/downloads/") and p.endswith("/reading-info"):
+            i = int(p.split("/")[3])
+            body = (b'{"pages": 321, "pages_source": "pdf"}' if i == 10 else b'{"pages": null}')
             self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
             return
         if p.startswith("/api/downloads/") and p.endswith("/next"):

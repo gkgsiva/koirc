@@ -1,5 +1,37 @@
 # Changelog
 
+## v2.9 (2026-12-05)
+
+Browse-only (☁) books, mostly PDFs and Telegram files, get eight improvements:
+
+* New: **Telegram groups** in the Library: each group or channel the Library's files came from, with its
+  books (newest first), **Search in this group…** and **Only books not on this device**. Search also finds
+  a group by name. Long-press shows *From: Telegram group @name*.
+* New: **download ahead.** Select several books ▸ **Download now (N not on the device, size)** fetches them
+  one after another, with one question for the lot. The cache limit and storage guard never remove a book
+  from the same batch.
+* New: **Remove after finishing** (*off*, *1 day*, *1 week*): a browse-only book you finished is deleted
+  from the device after that long. It stays in the list with ☁, keeps your reading data, and is listed
+  under *Removed books* (marked *browse only, finished*) so you can bring it back.
+* New: **Keep downloaded: the last 5, 10, 20 or 50** browse-only books (default *all*). The oldest go
+  first, but never one that is open, kept offline or on Read later. When a download needs room (*Keep free
+  at least*, *Storage budget*), browse-only books go before anything else. Each is listed under *Removed
+  books* (*browse-only cache*).
+* New: **tidier titles.** Messy file names show as titles: *The_Martian_final (2).pdf* becomes *The
+  Martian*. The original name is still in the details. *Tidy messy file names* switches it off. Long-press ▸
+  **Cover** shows the cover the Library has for the book.
+* New: **ask before a download** when the file is big (*Big books: over N MB*) and the device is not on a
+  trusted Wi-Fi network (a phone hotspot or mobile data counts), or when the battery is below the battery
+  rule. *Ask before a download*: *not on trusted Wi-Fi, or low battery* (default), *always for big files*,
+  or *never*.
+* New: **continue a failed download.** If a download stops part way, *Try again* continues from where it
+  stopped instead of starting over. The list shows how far it got (*☁ ◐40% 12.0 MB*), and tapping the book
+  offers *Continue download and open · 4.8 of 12.0 MB*.
+* New: **pages before you download.** The tap dialog and details show the page count when the Library has
+  one. Long-press ▸ **Page count** asks the Library for it. Library **v1.58.0** counts PDF pages (Telegram
+  files too, without downloading them) and sends each file's pages and Telegram group. With an older
+  Library, details show the size only and say the page count is not known.
+
 ## v2.8 (2026-12-05)
 
 * New: **browse only, download when opened.** PDFs (by default) and files the Library got from Telegram

@@ -19,7 +19,7 @@ local dlog = require("librarysync/debuglog")
 local progressmod = require("librarysync/progress")
 local conflicts = require("librarysync/conflicts")
 
-local VERSION = "2.8"
+local VERSION = "2.9"
 
 -- The running background sync. Module-level, so it survives the switch between the file
 -- browser's and the reader's plugin instances.
@@ -255,6 +255,21 @@ function LibrarySync:applyBandwidth(cfg)
     if mode == "trusted" and not more.trusted(self:get("trusted_wifi", {}), currentSsid()) then
         cfg.defer_over = self:get("large_mb", 25) * 1048576
     end
+end
+
+--- Why to ask before downloading a browse-only file of `size` bytes now (v2.9): a big file on a
+-- network that is not trusted, or a low battery. Empty when nothing to ask (or asking is off).
+function LibrarySync:downloadWarnings(size)
+    local ask = self:get("ondemand_ask", "untrusted")
+    if ask == "off" then return {} end
+    local list = self:get("trusted_wifi", {})
+    local trusted_set = #list > 0
+    return require("librarysync/ondemand").warnings({
+        size = size, large = self:get("large_mb", 25) * 1048576,
+        trusted_set = trusted_set, on_trusted = trusted_set and more.trusted(list, currentSsid()) or false,
+        always_big = ask == "always",
+        power = self:powerState(), min_battery = self:get("min_battery", 20),
+    })
 end
 
 --- Add or remove the Wi-Fi network the device is on to the trusted ones.
@@ -822,6 +837,7 @@ function LibrarySync:showRemoved()
             items[#items + 1] = {
                 text = e.title or "?",
                 mandatory = (e.why == "budget" and _("storage budget") or e.why == "manual" and _("removed by you")
+                    or e.why == "browse" and _("browse only, finished") or e.why == "cache" and _("browse-only cache")
                     or _("finished")) .. " · "
                     .. os.date("%Y-%m-%d", e.at or 0) .. (e.size and (" · " .. util.mb(e.size)) or ""),
                 callback = function() choose(e) end,
@@ -965,6 +981,9 @@ function LibrarySync:config()
         ondemand_path = self:dataPath("ondemand"),
         ondemand_formats = self:get("ondemand_formats", { pdf = true }),
         ondemand_telegram = self:get("ondemand_telegram", true),
+        ondemand_cache_path = self:dataPath("ondemand_cache"),
+        ondemand_keep = self:get("ondemand_keep", 0),
+        ondemand_remove_days = self:get("ondemand_remove_days", 0),
         preview_min = self:get("preview_min", 10),
         started = function(path)
             -- opened in KOReader on this device (has reading data): never removed by a folder rule
@@ -1327,7 +1346,10 @@ function LibrarySync:addToMainMenu(menu_items)
                   end },
                 { text_func = function() return T(_("Big books: over %1 MB"), self:get("large_mb", 25)) end,
                   keep_menu_open = true,
-                  enabled_func = function() return self:get("bandwidth", "off") == "trusted" end,
+                  -- also the size a browse-only download asks about (v2.9)
+                  enabled_func = function()
+                      return self:get("bandwidth", "off") == "trusted" or self:get("ondemand_ask", "untrusted") ~= "off"
+                  end,
                   callback = function(tm)
                       self:set("large_mb", cycle(LARGE_MB, self:get("large_mb", 25)))
                       if tm and tm.updateItems then tm:updateItems() end

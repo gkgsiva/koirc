@@ -84,7 +84,7 @@ function M.book_files(cfg, page_url, book)
             local fname = util.url_decode(path:match("([^/]+)$") or "")
             if fname == "" or fname:match("^%d+$") then fname = book.title end
             if cfg.series_in_names ~= false then fname = M.series_name(fname, sname, snum) end
-            local source, on_demand = ondemand.from_link(link)
+            local source, on_demand, group, pages = ondemand.from_link(link)
             out[#out + 1] = {
                 key = id and ("dl" .. id) or path,
                 name = util.safe_name(fname, "book"),
@@ -92,7 +92,7 @@ function M.book_files(cfg, page_url, book)
                 size = tonumber(link.length),
                 series = sname, number = snum, title = book.title, folders = folders,
                 ext = M.ext_of(path, link.type),
-                source = source, on_demand = on_demand,
+                source = source, on_demand = on_demand, group = group, pages = pages,
             }
         end
     end
@@ -1093,6 +1093,9 @@ function M.run(cfg)
             -- finished books past "Remove finished books after N days" (kept on the undo list)
             local okr, names = pcall(extras.auto_remove, cfg, cat, state)
             if okr then for _, n in ipairs(names or {}) do res.auto_removed[#res.auto_removed + 1] = n end end
+            -- browse-only books: finished ones past "Remove after finishing", then the cache cap
+            local oko, onames = pcall(ondemand.tidy_up, cfg, cat, state)
+            if oko then for _, n in ipairs(onames or {}) do res.auto_removed[#res.auto_removed + 1] = n end end
         end
         -- wished-for books that are in the catalog now: on Read later, so they come along
         if not cfg.only and cat and cfg.wishlist_path and cfg.queue_path then

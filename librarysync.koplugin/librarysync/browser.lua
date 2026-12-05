@@ -39,14 +39,29 @@ end
 
 local function num(n) return n and (n:gsub("%.0+$", "")) or nil end
 
-local function bookTitle(book)
+-- The title shown: messy file names tidied ("The_Martian_final (2).pdf" -> "The Martian") unless
+-- "Tidy messy file names" is off.
+local function shownTitle(book, tidy)
+    local t = book.title
+    if tidy ~= false then t = ondemand.tidy(t) end
+    return t
+end
+
+local function bookTitle(book, tidy)
+    local title = shownTitle(book, tidy)
     if book.series and book.series ~= "" then
-        return book.series .. (book.number and (" #" .. num(book.number)) or "") .. " – " .. book.title
+        return book.series .. (book.number and (" #" .. num(book.number)) or "") .. " – " .. title
     end
-    return book.title
+    return title
 end
 
 local function lower(s) return (s or ""):lower() end
+
+local function words(q)
+    local out = {}
+    for w in lower(q):gmatch("%S+") do out[#out + 1] = w end
+    return out
+end
 
 local function byTitle(a, b) return lower(a.title) < lower(b.title) end
 
@@ -91,6 +106,19 @@ function Browser:queue()
     return util.load_table(self.plugin:config().queue_path) or {}
 end
 
+function Browser:tidy()
+    return not (self.plugin.get and self.plugin:get("tidy_titles", true) == false)
+end
+
+-- Where a book not on the device will be downloaded to (its folder here, else its first folder).
+function Browser:destOf(cfg, item)
+    return item.dest or sync.dest(cfg, item.folder_title or (item.file.folders or {})[1], item.file)
+end
+
+local function pagesOf(item)
+    return item.file and item.file.pages or item.book and item.book.pages
+end
+
 function Browser:markItem(cfg, item, state, queue, ctx)
     local have = self:localCopy(cfg, item, state) ~= nil
     local queued = not have and queue and queue[item.file.key]
@@ -106,8 +134,16 @@ function Browser:markItem(cfg, item, state, queue, ctx)
     -- browse only and not here: a cloud and the size, so you know what a tap will fetch
     local cloud = not have and not queued and ondemand.is(cfg, item.file, item.book and item.book.folders)
     item.browse_only = cloud or nil
+    -- a download that stopped part way: how far it got (a tap continues from there)
+    local part = cloud and ondemand.partial(self:destOf(cfg, item), item.file) or 0
+    local cloudText = ""
+    if cloud then
+        cloudText = "☁ " .. (part > 0 and item.file.size
+            and string.format("◐%d%% ", math.floor(part * 100 / item.file.size)) or "")
+            .. ondemand.size_text(item.file.size) .. " "
+    end
     item.mandatory = (pinned and "📌" or "") .. (have and "✓ " or queued and "⏳ " or "")
-        .. (cloud and ("☁ " .. ondemand.size_text(item.file.size) .. " ") or "")
+        .. cloudText
         .. (left and (left .. " ") or "") .. (item.multi and item.file.ext or "")
 end
 
@@ -137,11 +173,12 @@ end
 function Browser:bookItems(books, folder_title)
     local cfg, state, queue = self.plugin:config(), self:loadState(), self:queue()
     local mctx = self:markContext()
+    local tidy = self:tidy()
     local items = {}
     local sel = self.select
     for _i, b in ipairs(books) do
         for _j, f in ipairs(b.files or {}) do
-            local item = { text = bookTitle(b), file = f, multi = #b.files > 1, folder_title = folder_title, book = b }
+            local item = { text = bookTitle(b, tidy), file = f, multi = #b.files > 1, folder_title = folder_title, book = b }
             item.action = function() self:openBook(item) end
             self:markItem(cfg, item, state, queue, mctx)
             if sel then
@@ -193,6 +230,8 @@ function Browser:bulkActions()
         UIManager:show(InfoMessage:new{ text = _("Tick some books first."), timeout = 2 })
         return
     end
+    local awayBytes = 0
+    for _i, item in ipairs(away) do awayBytes = awayBytes + (tonumber(item.file.size) or 0) end
     local ButtonDialog = require("ui/widget/buttondialog")
     local dlg
     local function done(text)
@@ -227,6 +266,12 @@ function Browser:bulkActions()
                     end
                 end
                 done(T(_("%1 books kept offline: cleanup and the storage budget leave them alone. Those not here yet come with the next sync."), #all))
+            end }},
+            {{ text = T(_("Download now (%1 not on the device%2)"), #away, awayBytes > 0 and (", " .. ondemand.size_text(awayBytes)) or ""),
+               enabled = #away > 0, callback = function()
+                UIManager:close(dlg)
+                self.select = nil
+                self:downloadMany(away)
             end }},
             {{ text = T(_("Read later (%1 not on the device)"), #away), enabled = #away > 0, callback = function()
                 for _i, item in ipairs(away) do
@@ -456,6 +501,12 @@ function Browser:rootItems()
     items[#items + 1] = { text = _("Folders"), mandatory = tostring(#(cat.folders or {})), action = function()
         self:push(view(_("Folders"), function() return self:folderItems(cat) end))
     end }
+    local tg = ondemand.groups(cat)
+    if #tg > 0 then
+        items[#items + 1] = { text = _("Telegram groups"), mandatory = tostring(#tg), action = function()
+            self:push(view(_("Telegram groups"), function() return self:telegramItems(tg) end))
+        end }
+    end
     local series = groups(books, function(b) return (b.series and b.series ~= "") and { b.series } or {} end)
     items[#items + 1] = { text = _("Series"), mandatory = tostring(#series), action = function()
         self:push(view(_("Series"), function() return self:groupItems(series, bySeries) end))
@@ -465,6 +516,77 @@ function Browser:rootItems()
         self:push(view(_("Authors"), function() return self:groupItems(authors, bySeries) end))
     end }
     return items, T(_("Last sync: %1"), os.date("%Y-%m-%d %H:%M", cat.synced_at or 0))
+end
+
+--- Telegram groups the Library's files came from, each with its books (newest first), a search
+-- inside the group, and a filter for the books not on the device yet.
+function Browser:telegramItems(tg)
+    local items = {}
+    for _i, g in ipairs(tg) do
+        local name = g.name ~= "" and g.name or _("Telegram (group not named)")
+        items[#items + 1] = {
+            text = name, mandatory = tostring(#g.books),
+            action = function() self:push(view(name, function() return self:groupBooks(g, name) end)) end,
+        }
+    end
+    if #items == 0 then items[1] = { text = _("(none)") } end
+    return items
+end
+
+local function newestFirst(a, b)
+    if a.updated ~= b.updated then return (a.updated or "") > (b.updated or "") end
+    return lower(a.title) < lower(b.title)
+end
+
+function Browser:groupBooks(g, name, only_cloud, q)
+    local list = {}
+    local cfg, state = self.plugin:config(), self:loadState()
+    local ws = q and q ~= "" and words(q) or nil
+    for _i, b in ipairs(g.books) do
+        local keep = true
+        if ws then
+            local hay = lower(table.concat({ shownTitle(b, self:tidy()), b.title or "", table.concat(b.authors or {}, " "),
+                b.series or "" }, " "))
+            for _j, w in ipairs(ws) do if not hay:find(w, 1, true) then keep = false break end end
+        end
+        if keep and only_cloud then
+            keep = false
+            for _j, f in ipairs(b.files or {}) do
+                if not sync.find_local(cfg, f, state) then keep = true end
+            end
+        end
+        if keep then list[#list + 1] = b end
+    end
+    local items = self:bookItems(sorted(list, newestFirst))
+    if not self.select then
+        table.insert(items, 1, { text = "⌕ " .. (q and T(_("Search in this group: “%1”"), q) or _("Search in this group…")),
+            action = function() self:askGroupSearch(g, name) end })
+        table.insert(items, 2, { text = only_cloud and ("☑ " .. _("Only books not on this device")) or ("☐ " .. _("Only books not on this device")),
+            action = function()
+                local top = self.stack[#self.stack]
+                top.build = function() return self:groupBooks(g, name, not only_cloud, q) end
+                self:refresh()
+            end })
+    end
+    return items
+end
+
+function Browser:askGroupSearch(g, name)
+    local dialog
+    dialog = InputDialog:new{
+        title = T(_("Search in %1"), name),
+        input_hint = _("title, author or series"),
+        buttons = {{
+            { text = _("Cancel"), callback = function() UIManager:close(dialog) end },
+            { text = _("Search"), is_enter_default = true, callback = function()
+                local q = util.trim(dialog:getInputText() or "")
+                UIManager:close(dialog)
+                self:push(view(T(_("%1: %2"), name, q), function() return self:groupBooks(g, name, false, q) end))
+            end },
+        }},
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
 end
 
 --- The read-later queue: books to download at the next sync (marked here, also offline).
@@ -521,19 +643,20 @@ function Browser:folderItems(cat)
     return items
 end
 
-local function words(q)
-    local out = {}
-    for w in lower(q):gmatch("%S+") do out[#out + 1] = w end
-    return out
-end
 
 --- Books of the saved catalog matching every word (title, author, series or folder).
 function Browser:searchDevice(q)
     local cat = self:catalog()
+    local tidy = self:tidy()
     local ws, hits = words(q), {}
     for _i, b in ipairs(cat and cat.books or {}) do
-        local hay = lower(table.concat({ b.title or "", table.concat(b.authors or {}, " "),
-            b.series or "", table.concat(b.folders or {}, " ") }, " "))
+        local grp = {}
+        for _j, f in ipairs(b.files or {}) do
+            local g = ondemand.group_of(f)
+            if g then grp[#grp + 1] = g ~= "" and g or "telegram" end
+        end
+        local hay = lower(table.concat({ b.title or "", shownTitle(b, tidy), table.concat(b.authors or {}, " "),
+            b.series or "", table.concat(b.folders or {}, " "), table.concat(grp, " ") }, " "))
         local all = true
         for _j, w in ipairs(ws) do if not hay:find(w, 1, true) then all = false break end end
         if all then hits[#hits + 1] = b end
@@ -595,7 +718,7 @@ function Browser:search()
     end
     dialog = InputDialog:new{
         title = _("Search the Library"),
-        input_hint = _("title, author, series or folder"),
+        input_hint = _("title, author, series, folder or Telegram group"),
         buttons = {{
             { text = _("Cancel"), callback = function() UIManager:close(dialog) end },
             { text = _("Server"), callback = function() run("server") end },
@@ -718,15 +841,28 @@ function Browser:openBook(item)
     local queued = self:queue()[file.key] ~= nil
     local browse = ondemand.is(cfg, file, item.book and item.book.folders)
     local size = ondemand.size_text(file.size)
+    local pages = pagesOf(item)
+    local part = ondemand.partial(self:destOf(cfg, item), file)
+    local what = size ~= "" and (pages and (size .. ", " .. T(_("%1 pages"), pages)) or size)
+        or (pages and T(_("%1 pages"), pages) or "")
+    local first
+    if part > 0 then
+        -- an earlier download stopped part way: a tap continues it (Range request)
+        first = T(_("Continue download%1 · %2 of %3"), browse and _(" and open") or "",
+                  ondemand.size_text(part), size ~= "" and size or "?")
+    elseif browse then
+        first = T(_("Download and open%1"), size ~= "" and (" · " .. size) or "")
+    else
+        first = T(_("Download now into %1"), dir or cfg.base)
+    end
     local ButtonDialog = require("ui/widget/buttondialog")
     local dlg
     dlg = ButtonDialog:new{
         title = browse and T(_("“%1” is browse only%2: it downloads when you open it."), file.name,
-                             size ~= "" and (" (" .. size .. ")") or "")
+                             what ~= "" and (" (" .. what .. ")") or "")
             or T(_("“%1” is not on the device yet."), file.name),
         buttons = {
-            {{ text = browse and T(_("Download and open%1"), size ~= "" and (" · " .. size) or "")
-                   or T(_("Download now into %1"), dir or cfg.base), callback = function()
+            {{ text = first, callback = function()
                 UIManager:close(dlg)
                 self:downloadNow(item, dir, browse)
             end }},
@@ -753,14 +889,40 @@ function Browser:toggleQueue(item, dir)
 end
 
 --- Fetch one book now. open_after: open it as soon as it is here (browse-only books).
-function Browser:downloadNow(item, dir, open_after)
+-- asked: the size/battery question was answered already. A browse-only book makes room first
+-- (oldest cached browse-only books go first), is noted in the download cache, and a download
+-- that stops part way offers to continue from where it stopped.
+function Browser:downloadNow(item, dir, open_after, asked)
     local file = item.file
     if not self.plugin:checkReady() then return end
+    local dest = self:destOf(self.plugin:config(), item)
+    if open_after and not asked and self.plugin.downloadWarnings then
+        local left = file.size and math.max(0, file.size - ondemand.partial(dest, file)) or nil
+        local okw, why = pcall(self.plugin.downloadWarnings, self.plugin, left)
+        if okw and why and #why > 0 then
+            UIManager:show(ConfirmBox:new{
+                text = T(_("Download “%1” now?\n\nAsking because %2."), file.name, table.concat(why, _(", and "))),
+                ok_text = _("Download"),
+                ok_callback = function() self:downloadNow(item, dir, open_after, true) end,
+            })
+            return
+        end
+    end
     NetworkMgr:runWhenOnline(function()
         Trapper:wrap(function()
+            local cfg = self:cfg()
+            if open_after then
+                local okr, fits, _names, why = pcall(ondemand.make_room, cfg, self:catalog(), self:loadState(), file.size, file.key)
+                if okr and fits == false then
+                    UIManager:show(InfoMessage:new{ text = T(_("Cannot download “%1”: %2.\n\nRemove some books, or change Keep free at least or the Storage budget."), file.name, tostring(why)) })
+                    return
+                end
+            end
             local last = 0
-            Trapper:info(T(_("Downloading (tap to stop)\n%1"), file.name))
-            local ok, p, err = pcall(sync.download_one, self:cfg(), dir, file, function(n)
+            local from = ondemand.partial(dest, file)
+            Trapper:info(from > 0 and T(_("Continuing download from %1 (tap to stop)\n%2"), ondemand.size_text(from), file.name)
+                or T(_("Downloading (tap to stop)\n%1"), file.name))
+            local ok, p, err = pcall(sync.download_one, cfg, dir, file, function(n)
                 local now = os.time()
                 if now == last then return true end
                 last = now
@@ -770,6 +932,11 @@ function Browser:downloadNow(item, dir, open_after)
             if not ok then p, err = nil, p end
             if p then
                 if self:queue()[file.key] then sync.queue_remove(self.plugin:config(), file.key) end
+                if open_after then
+                    ondemand.note_fetched(cfg, file.key)
+                    -- the cache cap and finished books, now that one more is here (not this one)
+                    pcall(ondemand.tidy_up, cfg, self:catalog(), self:loadState(), { [file.key] = true })
+                end
                 if open_after then
                     self:close()
                     self.plugin:openFile(p)
@@ -782,8 +949,90 @@ function Browser:downloadNow(item, dir, open_after)
                     ok_callback = function() self:close() self.plugin:openFile(p) end,
                 })
             elseif err ~= "cancelled" then
-                UIManager:show(InfoMessage:new{ text = T(_("Download failed: %1"), tostring(err)) })
+                local part = ondemand.partial(dest, file)
+                if part > 0 then
+                    -- what arrived is kept: trying again continues from there
+                    UIManager:show(ConfirmBox:new{
+                        text = T(_("Download stopped at %1 of %2: %3\n\nTry again? It continues from where it stopped."),
+                            ondemand.size_text(part), ondemand.size_text(file.size) ~= "" and ondemand.size_text(file.size) or "?",
+                            tostring(err)),
+                        ok_text = _("Try again"),
+                        ok_callback = function() self:downloadNow(item, dir, open_after, true) end,
+                    })
+                else
+                    UIManager:show(InfoMessage:new{ text = T(_("Download failed: %1"), tostring(err)) })
+                end
             end
+        end)
+    end)
+end
+
+--- Download ahead: fetch the ticked books now, one after another (Wi-Fi on, the size/battery
+-- question asked once for the lot). Browse-only ones join the download cache; the cap and the
+-- storage guard never remove one of this batch.
+function Browser:downloadMany(items)
+    if #items == 0 or not self.plugin:checkReady() then return end
+    local cfg = self.plugin:config()
+    local total = 0
+    for _i, item in ipairs(items) do total = total + (tonumber(item.file.size) or 0) end
+    local lines = { T(_("Download %1 books (%2) now?"), #items, ondemand.size_text(total) ~= "" and ondemand.size_text(total) or "?") }
+    local okw, why = pcall(self.plugin.downloadWarnings or function() return {} end, self.plugin, total)
+    if okw and why and #why > 0 then lines[#lines + 1] = T(_("Note: %1."), table.concat(why, _(", and "))) end
+    local keep = tonumber(cfg.ondemand_keep) or 0
+    if keep > 0 and #items > keep then
+        lines[#lines + 1] = T(_("Keep downloaded is set to the last %1: these are all kept now, older browse-only books may be removed."), keep)
+    end
+    UIManager:show(ConfirmBox:new{
+        text = table.concat(lines, "\n\n"),
+        ok_text = _("Download"),
+        ok_callback = function() self:fetchAll(items) end,
+    })
+end
+
+function Browser:fetchAll(items)
+    NetworkMgr:runWhenOnline(function()
+        Trapper:wrap(function()
+            local cfg = self:cfg()
+            local got, failed, protect, stopped = 0, {}, {}, false
+            for _i, item in ipairs(items) do protect[item.file.key] = true end
+            for i, item in ipairs(items) do
+                local f = item.file
+                local dir = item.folder_title or (f.folders or {})[1]
+                local browse = ondemand.is(cfg, f, item.book and item.book.folders)
+                local okr, fits, _names, why = pcall(ondemand.make_room, cfg, self:catalog(), self:loadState(), f.size, protect)
+                if okr and fits == false then
+                    failed[#failed + 1] = f.name .. ": " .. tostring(why)
+                    break
+                end
+                local last = 0
+                local ok, p, err = pcall(sync.download_one, cfg, dir, f, function(n)
+                    local now = os.time()
+                    if now == last then return true end
+                    last = now
+                    return Trapper:info(T(_("Downloading %1 of %2 (tap to stop)\n%3  %4 MB"), i, #items, f.name,
+                        string.format("%.1f", n / 1048576)))
+                end, item.dest)
+                if not ok then p, err = nil, p end
+                if p then
+                    got = got + 1
+                    if browse then ondemand.note_fetched(cfg, f.key) end
+                    if self:queue()[f.key] then sync.queue_remove(cfg, f.key) end
+                elseif err == "cancelled" then
+                    stopped = true
+                    break
+                else
+                    failed[#failed + 1] = f.name .. ": " .. tostring(err)
+                end
+            end
+            Trapper:clear()
+            pcall(ondemand.tidy_up, cfg, self:catalog(), self:loadState(), protect)
+            self:refresh()
+            local text = T(_("Downloaded %1 of %2 books."), got, #items)
+            if stopped then text = text .. "\n" .. _("Stopped: tap a book or download again to continue.") end
+            if #failed > 0 then
+                text = text .. "\n\n" .. _("Not downloaded (what arrived is kept and continues next time):") .. "\n" .. table.concat(failed, "\n")
+            end
+            UIManager:show(InfoMessage:new{ text = text })
         end)
     end)
 end
@@ -806,7 +1055,8 @@ function Browser:details(item)
     if status then lines[#lines + 1] = T(_("Status: %1"), _(extras.LABEL[status] or status)) end
     local rating = (st and st.rating) or b.my_rating
     if rating then lines[#lines + 1] = T(_("Your rating: %1"), string.rep("★", math.floor(rating + 0.5))) end
-    if b.pages then lines[#lines + 1] = T(_("Length: %1 pages"), b.pages) end
+    local pages = pagesOf(item)
+    if pages then lines[#lines + 1] = T(_("Length: %1 pages"), pages) end
     local okt, tl = pcall(function() return self.plugin:timeLeftLine(self.plugin:estimator(self:catalog()), b, f) end)
     if okt and tl then lines[#lines + 1] = tl end
     lines[#lines + 1] = path and T(_("On this device: %1"), path)
@@ -815,8 +1065,20 @@ function Browser:details(item)
     if browse then
         lines[#lines + 1] = T(_("Browse only (%1): syncs leave it out; it downloads when you open it."), _(WHY[why] or why or ""))
     end
-    local source = f.source == "telegram" and _("a Telegram channel") or f.source
+    local part = not path and ondemand.partial(self:destOf(cfg, item), f) or 0
+    if part > 0 then
+        lines[#lines + 1] = T(_("Downloaded so far: %1 of %2 (a download continues from there)."),
+            ondemand.size_text(part), ondemand.size_text(f.size) ~= "" and ondemand.size_text(f.size) or "?")
+    end
+    if not path and not pages then
+        lines[#lines + 1] = _("Pages: not known yet. Page count asks the Library (newer Library versions count PDF pages).")
+    end
+    local grp = ondemand.group_of(f)
+    local source = grp and (grp ~= "" and T(_("Telegram group %1"), grp) or _("a Telegram channel")) or f.source
     if source then lines[#lines + 1] = T(_("From: %1"), source) end
+    if shownTitle(b.title and b or { title = f.name }, self:tidy()) ~= (b.title or f.name) then
+        lines[#lines + 1] = T(_("Name in the Library: %1"), b.title or f.name)
+    end
     local pinned = self.plugin.isPinned and self.plugin:isPinned(f.key)
     if pinned then lines[#lines + 1] = _("Kept offline: cleanup and the storage budget leave it alone.") end
     local summaries = util.load_table(cfg.summaries_path) or {}
@@ -834,8 +1096,19 @@ function Browser:details(item)
         local dir = item.folder_title or (f.folders or {})[1]
         row[#row + 1] = { text = self:queue()[f.key] and _("Remove from Read later") or _("Read later"),
                           callback = function() UIManager:close(viewer) self:toggleQueue(item, dir) end }
-        row[#row + 1] = { text = browse and _("Download and open") or _("Download"),
+        row[#row + 1] = { text = part > 0 and _("Continue download") or browse and _("Download and open") or _("Download"),
                           callback = function() UIManager:close(viewer) self:downloadNow(item, dir, browse) end }
+    end
+    -- cover and page count, asked of the Library only when you press them
+    local row3 = {}
+    if b.cover then
+        row3[#row3 + 1] = { text = _("Cover"), callback = function() self:showCover(b) end }
+    end
+    if not path and not pages and require("librarysync/extras").download_id(f.key) then
+        row3[#row3 + 1] = { text = _("Page count"), callback = function()
+            UIManager:close(viewer)
+            self:fetchPages(item, function() self:details(item) end)
+        end }
     end
     local row2 = { { text = pinned and _("Stop keeping offline") or _("Keep offline"), callback = function()
         UIManager:close(viewer)
@@ -868,9 +1141,78 @@ function Browser:details(item)
     viewer = TextViewer:new{
         title = bookTitle(b.title and b or { title = f.name }),
         text = table.concat(lines, "\n"),
-        buttons_table = { row2, row },
+        buttons_table = #row3 > 0 and { row3, row2, row } or { row2, row },
     }
     UIManager:show(viewer)
+end
+
+--- Ask the Library for a file's page count (GET /api/downloads/<id>/reading-info; Library v1.58.0
+-- counts PDF pages, Telegram ones too, from a few small reads). Saved in the catalog. after() runs
+-- when done, found or not.
+function Browser:fetchPages(item, after)
+    local f = item.file
+    local id = require("librarysync/extras").download_id(f.key)
+    if not id or not self.plugin:checkReady() then return end
+    NetworkMgr:runWhenOnline(function()
+        Trapper:wrap(function()
+            Trapper:info(_("Asking the Library for the page count…"))
+            local cfg = self:cfg()
+            local ok, code, body = pcall(more.get_body, cfg, cfg.server .. "/api/downloads/" .. id .. "/reading-info")
+            Trapper:clear()
+            local pages
+            if ok and code == 200 and body then
+                local okj, data = pcall(require("librarysync/json").decode, body)
+                pages = okj and type(data) == "table" and tonumber(data.pages) or nil
+            end
+            if pages and pages > 0 then
+                pages = math.floor(pages)
+                f.pages = pages
+                local cat = self:catalog()
+                if cat then
+                    for _i, b in ipairs(cat.books) do
+                        for _j, cf in ipairs(b.files or {}) do if cf.key == f.key then cf.pages = pages end end
+                    end
+                    util.save_table(self.plugin:config().catalog_path, cat)
+                end
+            else
+                local reason = not ok and tostring(code) or code == nil and tostring(body) or ("HTTP " .. tostring(code))
+                local msg = ok and code == 200 and _("The Library does not know the page count of this file (an older Library, or a file it cannot read).")
+                    or T(_("Could not ask the Library: %1"), reason)
+                UIManager:show(InfoMessage:new{ text = msg, timeout = 4 })
+            end
+            if after then after() end
+        end)
+    end)
+end
+
+--- Show the book's cover (or the first page the Library made a cover from), fetched now.
+function Browser:showCover(b)
+    if not (b.cover and self.plugin:checkReady()) then return end
+    NetworkMgr:runWhenOnline(function()
+        Trapper:wrap(function()
+            Trapper:info(_("Getting the cover…"))
+            local cfg = self:cfg()
+            local path = (self.plugin.dataPath and self.plugin:dataPath("cover"):gsub("%.lua$", ".img")) or (cfg.base .. "/.librarysync-cover")
+            local fh = io.open(path, "wb")
+            local code
+            if fh then
+                local okc, c = pcall(cfg.transport, b.cover, cfg.headers, function(chunk)
+                    if chunk and chunk ~= "" then fh:write(chunk) end
+                    return 1
+                end)
+                code = okc and c or nil
+                fh:close()
+            end
+            Trapper:clear()
+            if code ~= 200 or (util.file_size(path) or 0) == 0 then
+                UIManager:show(InfoMessage:new{ text = _("The Library has no cover for this book."), timeout = 3 })
+                return
+            end
+            local okv, ImageViewer = pcall(require, "ui/widget/imageviewer")
+            if not okv then return end
+            UIManager:show(ImageViewer:new{ file = path, fullscreen = true, with_title_bar = false })
+        end)
+    end)
 end
 
 --- Delete the downloaded copy of one book (every place the sync put it). It stays in the

@@ -102,6 +102,13 @@ synced `Library` folder is also available offline.
   *Sync this one* does the opposite for one PDF). *Read later*, *Keep offline* and *Download everything
   in this folder* still fetch them, because you asked for those. The sync log counts the browse-only
   books that are not on the device.
+  v2.9 adds: **Telegram groups** in the Library (browse, search inside, only not on the device);
+  **Select several ▸ Download now** to fetch a batch ahead; **Remove after finishing** (off, 1 day,
+  1 week) and **Keep downloaded: the last N** (the oldest go first, and first when a download needs
+  room), both listed under *Removed books* to undo; **Tidy messy file names**; a question before a big
+  download off trusted Wi-Fi or on low battery (*Ask before a download*); failed downloads that
+  **continue** where they stopped; and the **page count** and **cover** before downloading (long-press;
+  needs Library v1.58.0 for PDF page counts and group names).
 * **Preview before syncing** (*10, 25 or 50 or more books*, *always* or *off*; default 10): before a
   big sync, a list shows each book that will download (size and folder) and each book that will be
   removed (gone from the server, or past the newest N), with the totals. Untick what you want to
