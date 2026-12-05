@@ -1,5 +1,23 @@
 # Changelog
 
+## v2.8 (2026-12-05)
+
+* New: **browse only, download when opened.** PDFs (by default) and files the Library got from Telegram
+  channels or groups stay in the Library list with **☁ and their size**, and no sync downloads them (full,
+  quick, background, Wi-Fi retry, the preview and its estimate leave them out). Tap one ▸ **Download and
+  open** fetches just that file and opens it. Long-press a downloaded one ▸ **Remove download** frees the
+  space; the book stays in the list with your reading data. Books already on the device stay.
+* New: **Settings ▸ Browse only: download when opened**: which formats are browse only (PDF ticked; also CBZ,
+  EPUB, KEPUB, AZW3, MOBI), *Files from Telegram channels* (on), browse-only folders, the books you set by
+  hand, and how many browse-only books are not on the device (and their size).
+* New: long-press a book ▸ **Browse only** (or **Sync this one** for one PDF you want with every sync).
+  The details say why a book is browse only and where it came from.
+* Change: the folder rule *Off* is now called **Browse only** (same behaviour). The sync log counts the
+  browse-only books not on the device. *Read later*, *Keep offline*, *Next in series* and *Download
+  everything in this folder* still fetch browse-only books, because you asked for those.
+* Needs Library **v1.56.1** for the Telegram switch (it adds `library:source` to each file link); the format
+  switches work with any Library.
+
 ## v2.7 (2026-11-25)
 
 * New: **downloads continue where they stopped.** A download cut off by flaky Wi-Fi is retried up to 4 times

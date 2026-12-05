@@ -19,7 +19,7 @@ local dlog = require("librarysync/debuglog")
 local progressmod = require("librarysync/progress")
 local conflicts = require("librarysync/conflicts")
 
-local VERSION = "2.7"
+local VERSION = "2.8"
 
 -- The running background sync. Module-level, so it survives the switch between the file
 -- browser's and the reader's plugin instances.
@@ -962,6 +962,9 @@ function LibrarySync:config()
         update_path = self:get("check_updates", true) and self:dataPath("update") or nil,
         version = VERSION,
         folder_rules = self:get("folder_rules", {}),
+        ondemand_path = self:dataPath("ondemand"),
+        ondemand_formats = self:get("ondemand_formats", { pdf = true }),
+        ondemand_telegram = self:get("ondemand_telegram", true),
         preview_min = self:get("preview_min", 10),
         started = function(path)
             -- opened in KOReader on this device (has reading data): never removed by a folder rule
@@ -1142,7 +1145,8 @@ function LibrarySync:addToMainMenu(menu_items)
               help_text = _("Keep reading while the sync runs. Turn off to show the progress on screen instead."),
               checked_func = function() return self:get("background", true) end,
               callback = function() self:set("background", not self:get("background", true)) end },
-            { text = _("Folders to sync (everything, unread only, newest N)"), callback = function() self:chooseFolders() end },
+            { text = _("Folders to sync (everything, unread only, newest N, browse only)"), callback = function() self:chooseFolders() end },
+            { text = _("Browse only: download when opened"), sub_item_table = self:browseOnlyMenu() },
             { text_func = function()
                   local v = self:get("preview_min", 10)
                   return T(_("Preview before syncing: %1"), v == 0 and _("off") or v == 1 and _("always")
@@ -1394,7 +1398,7 @@ end
 -- Per-folder rules, in the order a tap steps through them.
 local RULES = { "all", "unread", 5, 10, 25, "off" }
 local function ruleLabel(r)
-    if r == "off" then return _("Off") end
+    if r == "off" then return _("Browse only") end
     if r == "unread" then return _("Unread only") end
     if tonumber(r) then return T(_("Newest %1"), r) end
     return _("Everything")
@@ -1441,7 +1445,7 @@ function LibrarySync:chooseFolders()
     menu = Menu:new{
         name = "librarysync_list",  -- named: ZenOS shrinks unnamed full-screen lists (second pager)
         title = _("Folders to sync"),
-        subtitle = _("Tap to change: Everything · Unread only · Newest N · Off"),
+        subtitle = _("Tap to change: Everything · Unread only · Newest N · Browse only (download when opened)"),
         item_table = build(), is_popout = false, covers_fullscreen = true,
         is_borderless = true, title_bar_fm_style = true,
         width = require("device").screen:getWidth(), height = require("device").screen:getHeight(),
@@ -1497,6 +1501,7 @@ function LibrarySync:showLog(i)
     lines[#lines + 1] = ""
     lines[#lines + 1] = T(_("Already there: %1"), e.skipped or 0)
     if (e.declined or 0) > 0 then lines[#lines + 1] = T(_("Left out (unticked in a preview): %1"), e.declined) end
+    if (e.browse_only or 0) > 0 then lines[#lines + 1] = T(_("Browse only, not downloaded (open one to get it): %1"), e.browse_only) end
     if e.new_books then lines[#lines + 1] = T(_("New on the server: %1"), e.new_books) end
     if (e.positions or 0) > 0 then lines[#lines + 1] = T(_("Reading progress sent: %1"), e.positions) end
     if (e.pulled or 0) > 0 then lines[#lines + 1] = T(_("Newer places from other devices: %1"), e.pulled) end

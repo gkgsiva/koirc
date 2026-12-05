@@ -86,12 +86,22 @@ synced `Library` folder is also available offline.
 * **Mark as finished**: *Library: mark this book as finished* in the reader's Tools menu, or KOReader's
   own "finished" status (also set from the file browser). The next sync sends the book as 100% read to
   the Library, which tells Hardcover.
-* **Folders to sync (everything, unread only, newest N)**: tap a folder to step through its rule:
+* **Folders to sync (everything, unread only, newest N, browse only)**: tap a folder to step through its rule:
   *Everything* (the default, also for new folders), *Unread only* (books not finished), *Newest 5 / 10 /
-  25* (the books added to the folder last) or *Off*. Folders that are off still show in the Library
-  (marked *not synced*), books already downloaded stay, and *Download everything in this folder* still
-  works for them. Books that fall out of a *Newest N* folder and were never opened are offered for
+  25* (the books added to the folder last) or *Browse only* (was *Off*). Browse-only folders still show in
+  the Library (marked *not synced*), books already downloaded stay, and *Download everything in this
+  folder* still works for them. Books that fall out of a *Newest N* folder and were never opened are offered for
   removal in the sync preview.
+* **Browse only: download when opened** (v2.8): some books are listed in the Library but never
+  downloaded by a sync (normal, quick, background, Wi-Fi retry, preview). They show **☁ and their size**;
+  tap one and choose **Download and open** to fetch just that file and open it. Long-press a downloaded
+  one and choose **Remove download** to free the space: it stays in the list, with your reading data.
+  Browse only are: **PDF files** (by default; tick other formats under *Settings ▸ Browse only*),
+  **files the Library got from Telegram** channels or groups (needs Library v1.56.1, which names a
+  file's source), folders set to *Browse only*, and books you set yourself (long-press ▸ *Browse only*;
+  *Sync this one* does the opposite for one PDF). *Read later*, *Keep offline* and *Download everything
+  in this folder* still fetch them, because you asked for those. The sync log counts the browse-only
+  books that are not on the device.
 * **Preview before syncing** (*10, 25 or 50 or more books*, *always* or *off*; default 10): before a
   big sync, a list shows each book that will download (size and folder) and each book that will be
   removed (gone from the server, or past the newest N), with the totals. Untick what you want to

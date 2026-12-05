@@ -21,6 +21,12 @@ STATUS = {1: "Read", 2: "Reading"}  # Library (Hardcover) status, in v23 mode
 CALLS = []  # status, highlight and next calls received
 ADDED = []  # ids added at run time with /test/add (book 6 joins folder 11)
 FOLDERS = {10: ("Sci/Fi: Classics", [1, 3]), 11: ("Reads", [2, 3, 4])}
+TG = "tg" in MODES              # v2.8: a PDF the Library got from Telegram (library:source) and a plain PDF
+if TG:
+    FILES[8] = ("Scan.pdf", b"G" * 1800)
+    FILES[9] = ("Notes.pdf", b"Q" * 900)
+    ADDED += [8, 9]
+    FOLDERS[11][1].extend([8, 9])
 ACQ = "http://opds-spec.org/acquisition"
 
 def feed(entries, extra=""):
@@ -49,7 +55,9 @@ def book(i):
     if prog:
         lib += f'<library:last_read>{prog[1]}</library:last_read>'
     return (f'<entry><title>{n}</title><summary type="text">About {n}</summary><updated>2026-11-0{i}T00:00:00Z</updated>{au}<id>urn:b{i}</id>{cat}{folders}{lib}{extra}<link rel="{ACQ}" href="/opds/files/{i}/{quote(n)}" '
-            f'type="application/epub+zip"' + (f' length="{len(d)}"' if d and i != 2 else "") + "/></entry>")
+            f'type="{"application/pdf" if n.endswith(".pdf") else "application/epub+zip"}"'
+            + (' library:source="telegram"' if i == 8 else "")
+            + (f' length="{len(d)}"' if d and i != 2 else "") + "/></entry>")
 
 POSITIONS = []
 # book id -> (percent, last read ISO time); book 2 was read on another device, book 3 finished

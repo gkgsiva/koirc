@@ -1245,5 +1245,70 @@ test("v2.7 update notifier: versions and GitHub's answer", function()
     if not ok then error(err, 0) end
 end)
 
+test("v2.8 browse only: PDFs and Telegram files are listed, not synced; download on demand", function()
+    local OD = require("librarysync/ondemand")
+    -- the rule on its own
+    local c0 = { ondemand_formats = { pdf = true }, skip_folders = { Big = true } }
+    eq(OD.is(c0, { key = "a", ext = "pdf" }), true)
+    eq(OD.is(c0, { key = "b", ext = "epub" }), false)
+    eq(OD.is(c0, { key = "c", ext = "epub", source = "telegram" }), true, "Telegram files are browse only by default")
+    eq(OD.is({ ondemand_telegram = false }, { key = "c", ext = "epub", source = "telegram" }), false)
+    eq(OD.is({}, { key = "d", ext = "epub", on_demand = true }), true, "the Library can say so itself")
+    eq(OD.is(c0, { key = "e", ext = "epub", folders = { "Big" } }), true, "every folder browse only")
+    eq(OD.is(c0, { key = "e", ext = "epub", folders = { "Big", "Reads" } }), false)
+    c0._ondemand_marks = { a = "sync", b = "browse" }
+    eq(OD.is(c0, { key = "a", ext = "pdf" }), false, "your own mark wins")
+    eq(OD.is(c0, { key = "b", ext = "epub" }), true)
+    eq(OD.rule(c0, { key = "b", ext = "epub" }), false)
+    local src, flag = OD.from_link({ ["library:source"] = "telegram", ["library:on_demand"] = "1" })
+    eq(src, "telegram") eq(flag, true)
+
+    local port = 18766
+    start(port, "tg")
+    local ok, err = pcall(function()
+        local c = cfg(port, "od")
+        c.catalog_path, c.plan_path, c.log_path = tmp .. "/od.cat", tmp .. "/od.plan", tmp .. "/od.log"
+        c.queue_path, c.ondemand_path = tmp .. "/od.queue", tmp .. "/od.marks"
+        c.ondemand_formats = { pdf = true }
+        local r = sync.run(c)
+        eq(readFile(c.base .. "/Reads/Scan.pdf"), nil, "Telegram PDF not synced")
+        eq(readFile(c.base .. "/Reads/Notes.pdf"), nil, "PDF not synced")
+        assert(readFile(c.base .. "/Reads/Emma & Co.epub"), "the rest still syncs")
+        eq(r.browse_only, 2)
+        eq(util.load_table(c.log_path)[1].browse_only, 2)
+        -- the catalog has them, with size and source, so the Library can list them
+        local cat = util.load_table(c.catalog_path)
+        local scan
+        for _, b in ipairs(cat.books) do if b.title == "Scan.pdf" then scan = b.files[1] end end
+        eq(scan.source, "telegram") eq(scan.size, 1800) eq(scan.ext, "pdf")
+        local n, bytes = OD.waiting(c, cat, util.load_table(c.state_path))
+        eq(n, 2) eq(bytes, 2700)
+        -- open one: downloaded on its own, then left alone by the next sync (not removed)
+        local p = sync.download_one(c, "Reads", scan)
+        eq(#readFile(p), 1800)
+        r = sync.run(c)
+        eq(r.downloaded, 0) eq(#readFile(p), 1800) eq(r.browse_only, 1)
+        eq(#(sync.cleanup_candidates(c, util.load_table(c.catalog_path), util.load_table(c.state_path))), 0)
+        -- Read later still fetches a browse-only book; "Sync this one" brings one back
+        local notes
+        for _, b in ipairs(cat.books) do if b.title == "Notes.pdf" then notes = b.files[1] end end
+        sync.queue_add(c, "Reads", notes, "Notes")
+        r = sync.run(c)
+        eq(#readFile(c.base .. "/Reads/Notes.pdf"), 900, "queued one downloaded")
+        os.remove(c.base .. "/Reads/Notes.pdf")
+        sync.update_state(c, function(st) st.files.dl9 = nil end)
+        OD.set_mark(c, "dl9", "sync")
+        local c2 = cfg(port, "od") for k, v in pairs(c) do c2[k] = v end c2._ondemand_marks = nil
+        r = sync.run(c2)
+        eq(#readFile(c.base .. "/Reads/Notes.pdf"), 900, "marked to sync")
+        -- with nothing browse only, a sync takes them all (as before v2.8)
+        local c3 = cfg(port, "od3") c3.ondemand_telegram = false
+        sync.run(c3)
+        assert(readFile(c3.base .. "/Reads/Scan.pdf") and readFile(c3.base .. "/Reads/Notes.pdf"))
+    end)
+    stop(port)
+    if not ok then error(err, 0) end
+end)
+
 print(string.format("\n%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

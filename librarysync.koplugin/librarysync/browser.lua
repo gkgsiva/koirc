@@ -17,6 +17,11 @@ local util = require("librarysync/util")
 local httpmod = require("librarysync/http")
 local shared = require("librarysync/shared")
 local more = require("librarysync/more")
+local ondemand = require("librarysync/ondemand")
+
+-- Why a book is browse only, for its details.
+local WHY = { book = "you set it", server = "the Library says so", telegram = "from Telegram",
+              format = "its format", folder = "its folder" }
 
 local Browser = {}
 Browser.__index = Browser
@@ -98,7 +103,11 @@ function Browser:markItem(cfg, item, state, queue, ctx)
             left = require("librarysync/estimate").short(secs)
         end
     end
+    -- browse only and not here: a cloud and the size, so you know what a tap will fetch
+    local cloud = not have and not queued and ondemand.is(cfg, item.file, item.book and item.book.folders)
+    item.browse_only = cloud or nil
     item.mandatory = (pinned and "📌" or "") .. (have and "✓ " or queued and "⏳ " or "")
+        .. (cloud and ("☁ " .. ondemand.size_text(item.file.size) .. " ") or "")
         .. (left and (left .. " ") or "") .. (item.multi and item.file.ext or "")
 end
 
@@ -707,14 +716,19 @@ function Browser:openBook(item)
     -- its other folders), else straight into the download folder.
     local dir = item.folder_title or (file.folders or {})[1]
     local queued = self:queue()[file.key] ~= nil
+    local browse = ondemand.is(cfg, file, item.book and item.book.folders)
+    local size = ondemand.size_text(file.size)
     local ButtonDialog = require("ui/widget/buttondialog")
     local dlg
     dlg = ButtonDialog:new{
-        title = T(_("“%1” is not on the device yet."), file.name),
+        title = browse and T(_("“%1” is browse only%2: it downloads when you open it."), file.name,
+                             size ~= "" and (" (" .. size .. ")") or "")
+            or T(_("“%1” is not on the device yet."), file.name),
         buttons = {
-            {{ text = T(_("Download now into %1"), dir or cfg.base), callback = function()
+            {{ text = browse and T(_("Download and open%1"), size ~= "" and (" · " .. size) or "")
+                   or T(_("Download now into %1"), dir or cfg.base), callback = function()
                 UIManager:close(dlg)
-                self:downloadNow(item, dir)
+                self:downloadNow(item, dir, browse)
             end }},
             {{ text = queued and _("Remove from Read later") or _("Read later (download at the next sync)"), callback = function()
                 UIManager:close(dlg)
@@ -738,7 +752,8 @@ function Browser:toggleQueue(item, dir)
     self:refresh()
 end
 
-function Browser:downloadNow(item, dir)
+--- Fetch one book now. open_after: open it as soon as it is here (browse-only books).
+function Browser:downloadNow(item, dir, open_after)
     local file = item.file
     if not self.plugin:checkReady() then return end
     NetworkMgr:runWhenOnline(function()
@@ -755,6 +770,11 @@ function Browser:downloadNow(item, dir)
             if not ok then p, err = nil, p end
             if p then
                 if self:queue()[file.key] then sync.queue_remove(self.plugin:config(), file.key) end
+                if open_after then
+                    self:close()
+                    self.plugin:openFile(p)
+                    return
+                end
                 self:refresh()
                 UIManager:show(ConfirmBox:new{
                     text = T(_("Downloaded “%1”. Open it now?"), file.name),
@@ -791,6 +811,12 @@ function Browser:details(item)
     if okt and tl then lines[#lines + 1] = tl end
     lines[#lines + 1] = path and T(_("On this device: %1"), path)
         or self:queue()[f.key] and _("Not on this device yet: on the Read later list.") or _("Not on this device yet.")
+    local browse, why = ondemand.is(cfg, f, b.folders)
+    if browse then
+        lines[#lines + 1] = T(_("Browse only (%1): syncs leave it out; it downloads when you open it."), _(WHY[why] or why or ""))
+    end
+    local source = f.source == "telegram" and _("a Telegram channel") or f.source
+    if source then lines[#lines + 1] = T(_("From: %1"), source) end
     local pinned = self.plugin.isPinned and self.plugin:isPinned(f.key)
     if pinned then lines[#lines + 1] = _("Kept offline: cleanup and the storage budget leave it alone.") end
     local summaries = util.load_table(cfg.summaries_path) or {}
@@ -808,7 +834,8 @@ function Browser:details(item)
         local dir = item.folder_title or (f.folders or {})[1]
         row[#row + 1] = { text = self:queue()[f.key] and _("Remove from Read later") or _("Read later"),
                           callback = function() UIManager:close(viewer) self:toggleQueue(item, dir) end }
-        row[#row + 1] = { text = _("Download"), callback = function() UIManager:close(viewer) self:downloadNow(item, dir) end }
+        row[#row + 1] = { text = browse and _("Download and open") or _("Download"),
+                          callback = function() UIManager:close(viewer) self:downloadNow(item, dir, browse) end }
     end
     local row2 = { { text = pinned and _("Stop keeping offline") or _("Keep offline"), callback = function()
         UIManager:close(viewer)
@@ -819,12 +846,62 @@ function Browser:details(item)
         end
         self:refresh()
     end } }
+    -- browse only for this book (or, for a book a rule makes browse only, sync it again)
+    row2[#row2 + 1] = { text = browse and _("Sync this one") or _("Browse only"), callback = function()
+        UIManager:close(viewer)
+        local rule = ondemand.rule(cfg, f, b.folders)
+        if browse then
+            ondemand.set_mark(cfg, f.key, rule and "sync" or nil)
+        else
+            ondemand.set_mark(cfg, f.key, (not rule) and "browse" or nil)
+        end
+        self:refresh()
+    end }
+    local open_path = cfg.open_path
+    if path and path ~= open_path then
+        -- back to browse only: the file goes, the book stays in the list (tap to get it again)
+        row2[#row2 + 1] = { text = _("Remove download"), callback = function()
+            UIManager:close(viewer)
+            self:removeDownload(item, path)
+        end }
+    end
     viewer = TextViewer:new{
         title = bookTitle(b.title and b or { title = f.name }),
         text = table.concat(lines, "\n"),
         buttons_table = { row2, row },
     }
     UIManager:show(viewer)
+end
+
+--- Delete the downloaded copy of one book (every place the sync put it). It stays in the
+-- Library list, marked ☁ when it is browse only; tap it to download it again.
+function Browser:removeDownload(item, path)
+    local cfg, state = self.plugin:config(), self:loadState()
+    local f = item.file
+    local paths, size = {}, 0
+    for p, sz in pairs((state.files or {})[f.key] or {}) do
+        if p ~= cfg.open_path and util.file_size(p) then paths[#paths + 1] = p size = size + (tonumber(sz) or 0) end
+    end
+    if #paths == 0 then paths[1] = path size = util.file_size(path) or 0 end
+    table.sort(paths)
+    local title = item.book and item.book.title or f.name
+    UIManager:show(ConfirmBox:new{
+        text = T(_("Remove the download of “%1” (%2)?\n\nIt stays in the Library list, with your reading data and notes; open it again to download it."),
+            title, ondemand.size_text(size) ~= "" and ondemand.size_text(size) or "0 MB"),
+        ok_text = _("Remove"),
+        ok_callback = function()
+            local extras = require("librarysync/extras")
+            local names = extras.remove_books(cfg, { { key = f.key, paths = paths, size = size, file = f, title = title } }, "manual")
+            self:refresh()
+            pcall(function()
+                local FileManager = require("apps/filemanager/filemanager")
+                if FileManager.instance then FileManager.instance:onRefresh() end
+            end)
+            if #names > 0 then
+                UIManager:show(InfoMessage:new{ text = T(_("Removed “%1” from this device."), title), timeout = 2 })
+            end
+        end,
+    })
 end
 
 function Browser:syncFolder(url, title)
