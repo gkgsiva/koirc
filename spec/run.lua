@@ -1310,5 +1310,118 @@ test("v2.8 browse only: PDFs and Telegram files are listed, not synced; download
     if not ok then error(err, 0) end
 end)
 
+test("v2.9 browse only: tidy titles, Telegram groups, page counts, cache cap, finished, room, warnings, resume", function()
+    local OD = require("librarysync/ondemand")
+    -- tidy titles
+    eq(OD.tidy("The_Martian_final (2).pdf"), "The Martian")
+    eq(OD.tidy("Project_Hail_Mary-final.PDF"), "Project Hail Mary")
+    eq(OD.tidy("Dune - Copy.epub"), "Dune")
+    eq(OD.tidy("Scan [1] (3)"), "Scan")
+    eq(OD.tidy("Andy.Weir.Artemis.pdf"), "Andy Weir Artemis")
+    eq(OD.tidy("The Final Empire"), "The Final Empire", "a real word stays")
+    eq(OD.tidy("Mr. Mercedes"), "Mr. Mercedes", "dots in a spaced title stay")
+    eq(OD.tidy("Emma"), "Emma") eq(OD.tidy("(2)"), "(2)", "never empty") eq(OD.tidy(nil), nil)
+    -- link attributes
+    local src, flag, group, pages = OD.from_link({ ["library:source"] = "telegram", ["library:group"] = "mybooks", ["library:pages"] = "212" })
+    eq(src, "telegram") eq(flag, nil) eq(group, "mybooks") eq(pages, 212)
+    eq(OD.group_of({ group = "mybooks" }), "@mybooks") eq(OD.group_of({ group = "-100123" }), "-100123")
+    eq(OD.group_of({ source = "telegram" }), "") eq(OD.group_of({ source = "irc" }), nil)
+    local gs = OD.groups({ books = { { title = "a", files = { { key = "1", group = "zed" } } },
+                                     { title = "b", files = { { key = "2", group = "alpha" }, { key = "3", group = "alpha" } } },
+                                     { title = "c", files = { { key = "4", source = "telegram" } } },
+                                     { title = "d", files = { { key = "5" } } } } })
+    eq(#gs, 3) eq(gs[1].name, "@alpha") eq(#gs[1].books, 1, "a book once per group") eq(gs[2].name, "@zed") eq(gs[3].name, "")
+    -- warnings
+    local MB = 1048576
+    eq(#OD.warnings({ size = 80 * MB, large = 25 * MB, trusted_set = true, on_trusted = true }), 0)
+    local w = OD.warnings({ size = 80 * MB, large = 25 * MB, trusted_set = true, on_trusted = false })
+    eq(#w, 1) assert(w[1]:find("80.0 MB", 1, true) and w[1]:find("trusted", 1, true), w[1])
+    eq(#OD.warnings({ size = 80 * MB, large = 25 * MB, trusted_set = false }), 0, "no trusted networks: size alone does not ask")
+    eq(#OD.warnings({ size = 80 * MB, large = 25 * MB, always_big = true }), 1)
+    w = OD.warnings({ size = 10 * MB, large = 25 * MB, power = { capacity = 12, charging = false }, min_battery = 20 })
+    eq(#w, 1) assert(w[1]:find("12%", 1, true), w[1])
+    eq(#OD.warnings({ size = 10 * MB, power = { capacity = 12, charging = true }, min_battery = 20 }), 0, "charging")
+    eq(#OD.warnings({ size = 1000, power = { capacity = 12 }, min_battery = 20 }), 0, "tiny file: no battery nag")
+    -- resume: an unfinished part counts only for the same file
+    local d = tmp .. "/v29part/Book.pdf"
+    os.execute("mkdir -p '" .. tmp .. "/v29part'")
+    writeFile(d .. ".part", string.rep("x", 400))
+    util.save_table(d .. ".part.info", { url = "http://h/opds/files/8/Book.pdf", size = 1000 })
+    eq(OD.partial(d, { url = "http://h/opds/files/8/Book.pdf", size = 1000 }), 400)
+    eq(OD.partial(d, { url = "http://h/opds/files/9/Other.pdf", size = 1000 }), 0, "another file")
+    eq(OD.partial(d, { url = "http://h/opds/files/8/Book.pdf", size = 2000 }), 0, "the server's copy changed")
+    eq(OD.partial(tmp .. "/v29part/None.pdf", { size = 10 }), 0)
+
+    -- against the fake Library: group and page count in the catalog, then the cache rules
+    local port = 18767
+    start(port, "tg,tg9")
+    local ok, err = pcall(function()
+        local c = cfg(port, "v29")
+        c.catalog_path, c.plan_path, c.log_path = tmp .. "/v29.cat", tmp .. "/v29.plan", tmp .. "/v29.log"
+        c.queue_path, c.ondemand_path, c.pins_path = tmp .. "/v29.queue", tmp .. "/v29.marks", tmp .. "/v29.pins"
+        c.ondemand_cache_path, c.removed_path, c.status_path = tmp .. "/v29.cache", tmp .. "/v29.removed", tmp .. "/v29.status"
+        c.ondemand_formats = { pdf = true }
+        local r = sync.run(c)
+        eq(r.browse_only, 3)
+        local cat = util.load_table(c.catalog_path)
+        local files = {}
+        for _, b in ipairs(cat.books) do files[b.title] = b.files[1] end
+        eq(files["Scan.pdf"].group, "mybooks") eq(files["Scan.pdf"].pages, 12)
+        eq(files["The_Martian_final (2).pdf"].group, "pdfgroup") eq(files["The_Martian_final (2).pdf"].pages, nil)
+        eq(#OD.groups(cat), 2)
+        -- three on-demand downloads; keep the last 2
+        local paths = {}
+        for i, name in ipairs({ "Scan.pdf", "Notes.pdf", "The_Martian_final (2).pdf" }) do
+            paths[name] = sync.download_one(c, "Reads", files[name])
+            OD.note_fetched(c, files[name].key, 1000 + i)
+        end
+        c.ondemand_keep = 2
+        local state = util.load_table(c.state_path)
+        local names = OD.tidy_up(c, cat, state, { [files["The_Martian_final (2).pdf"].key] = true })
+        eq(#names, 1) eq(names[1], "Scan.pdf", "the oldest goes")
+        eq(readFile(paths["Scan.pdf"]), nil)
+        assert(readFile(paths["Notes.pdf"]) and readFile(paths["The_Martian_final (2).pdf"]))
+        local undo = util.load_table(c.removed_path)
+        eq(undo[1].why, "cache") eq(undo[1].title, "Scan.pdf")
+        eq(OD.cache(c)[files["Scan.pdf"].key], nil, "forgotten once gone")
+        -- the next sync does not fetch it again, and still lists it (browse only)
+        r = sync.run(c)
+        eq(r.downloaded, 0) eq(readFile(paths["Scan.pdf"]), nil)
+        -- finished on this device two days ago: "Remove after finishing: 1 day" removes it
+        c.ondemand_keep = 0
+        c.ondemand_remove_days = 1
+        util.save_table(c.status_path, { [files["Notes.pdf"].key] = { status = "read", finished_at = os.time() - 2 * 86400 } })
+        r = sync.run(c)
+        eq(readFile(paths["Notes.pdf"]), nil, "finished browse-only book removed")
+        eq(util.load_table(c.removed_path)[1].why, "browse")
+        assert(readFile(paths["The_Martian_final (2).pdf"]), "not finished: kept")
+        local found = false
+        for _, n in ipairs(r.auto_removed) do if n == "Notes.pdf" then found = true end end
+        assert(found, "listed in the sync result")
+        -- storage guard: not enough free space -> the oldest cached one goes first
+        c.ondemand_remove_days = 0
+        c.min_free = 100
+        local free = 50
+        c.free_space = function() return free end
+        state = util.load_table(c.state_path)
+        local fits, removed, why = OD.make_room(c, util.load_table(c.catalog_path), state, 10, "dl99")
+        eq(fits, false) eq(#removed, 1, "the cached Martian went first") assert(why:find("free space"), why)
+        eq(readFile(paths["The_Martian_final (2).pdf"]), nil)
+        free = 10000
+        fits = OD.make_room(c, util.load_table(c.catalog_path), util.load_table(c.state_path), 10, "dl99")
+        eq(fits, true)
+        -- budget: cached ones count, and go first
+        c.free_space = nil c.min_free = nil
+        local p2 = sync.download_one(c, "Reads", files["Scan.pdf"])
+        OD.note_fetched(c, files["Scan.pdf"].key)
+        c.budget = 1
+        fits, removed = OD.make_room(c, util.load_table(c.catalog_path), util.load_table(c.state_path), 0, "dl99")
+        eq(readFile(p2), nil, "over the budget: cached browse-only book removed")
+        eq(removed[1], "Scan.pdf")
+    end)
+    stop(port)
+    if not ok then error(err, 0) end
+end)
+
 print(string.format("\n%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

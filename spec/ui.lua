@@ -36,6 +36,7 @@ local stubs = {
     ["ui/widget/menu"] = Menu,
     ["ui/widget/textviewer"] = widget("TextViewer"),
     ["ui/widget/buttondialog"] = widget("ButtonDialog"),
+    ["ui/widget/imageviewer"] = widget("ImageViewer"),
     ["ui/event"] = { new = function(_, name, arg) return { name = name, arg = arg } end },
     ["readcollection"] = { coll = {}, addCollection = function(self, n) self.coll[n] = {} end,
         addItem = function(self, f, n) self.coll[n][f] = { file = f } end,
@@ -84,6 +85,7 @@ local ok, err = pcall(function()
     p:init()
     p:set("server", "http://127.0.0.1:" .. port) p:set("username", "me") p:set("password", "pw")
     p:set("base", tmp .. "/Library")
+    p:set("tidy_titles", false)  -- the fake Library's titles are file names; v2.9 tidying is checked below
 
     local requests = 0
     local http = require("librarysync/http")
@@ -173,8 +175,10 @@ local ok, err = pcall(function()
     local tv = last("TextViewer")
     assert(tv.text:find("by Frank Herbert") and tv.text:find("Folders: Sci/Fi: Classics")
         and tv.text:find("On this device") and tv.text:find("About Dune.epub"), tv.text)
-    eq(tv.buttons_table[2][2].text, "Open")
-    eq(tv.buttons_table[1][1].text, "Keep offline")
+    local nb = #tv.buttons_table
+    eq(tv.buttons_table[nb][2].text, "Open")
+    eq(tv.buttons_table[nb - 1][1].text, "Keep offline")
+    eq(nb, 2, "on the device, no cover in this feed: no Cover / Page count row")
     m.close_callback()
 
     -- v2.8 browse only: mark a book, remove its download, then one tap downloads and opens it
@@ -713,7 +717,7 @@ local ok, err = pcall(function()
     assert(last("InfoMessage").text:find(dpath, 1, true), last("InfoMessage").text)
     local rep = io.open(dpath, "rb"):read("*a")
     assert(rep:find("== State ==", 1, true) and rep:find("progress conflicts:", 1, true), rep)
-    assert(rep:find("Plugin version: 2.8", 1, true) and rep:find("last crash line", 1, true)
+    assert(rep:find("Plugin version: 2.9", 1, true) and rep:find("last crash line", 1, true)
         and rep:find("health: GET", 1, true), rep)
     assert(not rep:find("sekrit") and not rep:find('"pw"', 1, true) and rep:find("password = (set, hidden)", 1, true), rep)
 
@@ -788,6 +792,91 @@ local ok, err = pcall(function()
         if it.text_func then tl = it.text_func() end
     end
     assert(tl and tl:find("pages"), tostring(tl))
+
+    -- v2.9 browse only: Telegram groups, tidy titles, page count, cover, size question, download ahead
+    os.execute(string.format("python3 -I spec/server.py %d tg,tg9 >/dev/null 2>&1 &", port + 1))
+    for _ = 1, 50 do local c = socket.tcp() if c:connect("127.0.0.1", port + 1) then c:close() break end socket.sleep(0.1) end
+    p:set("server", "http://127.0.0.1:" .. (port + 1))
+    p:set("base", tmp .. "/Library29")
+    p:set("tidy_titles", true)
+    p:set("skip_folders", {}) p:set("folder_rules", {})
+    p:set("trusted_wifi", { "Office" })   -- the stub's network is "Home": not a trusted one now
+    p:set("large_mb", 0.001)            -- about 1 KB: the test files count as big
+    p:syncNow()
+    if last("ConfirmBox") and last("ConfirmBox").ok_text == "Start" then last("ConfirmBox").ok_callback() end
+    p:browse() m = last("Menu")
+    local tgi = find(m, "Telegram groups")
+    eq(tgi.mandatory, "2")
+    m:onMenuSelect(tgi)
+    eq(m.item_table[1].text, "@mybooks") eq(m.item_table[2].text, "@pdfgroup")
+    m:onMenuSelect(find(m, "@pdfgroup"))
+    local mart = find(m, "The Martian")
+    eq(mart.text, "The Martian", "messy file name tidied")
+    assert(mart.mandatory:find("☁", 1, true), mart.mandatory)
+    -- search inside the group, and only books not on the device
+    m:onMenuSelect(find(m, "Search in this group"))
+    local sd = last("InputDialog")
+    sd.input = "martian"
+    sd.buttons[1][2].callback()
+    eq(m.title, "@pdfgroup: martian")
+    find(m, "The Martian")
+    m.onReturn()
+    m:onMenuSelect(find(m, "Only books not on this device"))
+    find(m, "☑ Only books not on this device")
+    find(m, "The Martian")
+    -- details: group, original name, pages unknown -> Page count asks the Library
+    m:onMenuHold(find(m, "The Martian"))
+    tv = last("TextViewer")
+    assert(tv.text:find("From: Telegram group @pdfgroup", 1, true) and tv.text:find("Name in the Library: The_Martian_final (2).pdf", 1, true)
+        and tv.text:find("Pages: not known yet", 1, true), tv.text)
+    btn(tv, "Cover").callback()
+    local iv = last("ImageViewer")
+    assert(iv and io.open(iv.file, "rb"):read("*a") == "JPEGDATA", "cover shown")
+    btn(tv, "Page count").callback()
+    tv = last("TextViewer")
+    assert(tv.text:find("Length: 321 pages", 1, true), tv.text)
+    -- tap: big on a network that is not trusted -> asks first, then downloads and opens
+    m:onMenuSelect(find(m, "The Martian"))
+    odd = last("ButtonDialog")
+    assert(odd.title:find("321 pages", 1, true), odd.title)
+    local n0 = #opened
+    odd.buttons[1][1].callback()
+    local ask = last("ConfirmBox")
+    assert(ask.text:find("not a trusted Wi-Fi network", 1, true), ask.text)
+    eq(#opened, n0, "nothing before the answer")
+    ask.ok_callback()
+    eq(#opened, n0 + 1)
+    assert(opened[#opened]:find("The_Martian_final", 1, true), opened[#opened])
+    local cache = util.load_table(tmp .. "/librarysync_ondemand_cache.lua")
+    assert(cache and cache.dl10, "noted in the download cache")
+    -- download ahead: tick two browse-only books in All books, Download now
+    p:browse() m = last("Menu")
+    m:onMenuSelect(find(m, "All books"))
+    assert(find(m, "Scan").mandatory:find("☁", 1, true))
+    m:onMenuSelect(find(m, "Select several books"))
+    m:onMenuSelect(find(m, "Scan"))
+    m:onMenuSelect(find(m, "Notes"))
+    m:onMenuSelect(find(m, "ticked books"))
+    local bd = last("ButtonDialog")
+    local dn
+    for _i, row in ipairs(bd.buttons) do if row[1].text:find("Download now", 1, true) then dn = row[1] end end
+    assert(dn and dn.text:find("2 not on the device", 1, true), dn and dn.text)
+    dn.callback()
+    local cfm = last("ConfirmBox")
+    assert(cfm.text:find("Download 2 books", 1, true), cfm.text)
+    cfm.ok_callback()
+    assert(last("InfoMessage").text:find("Downloaded 2 of 2 books.", 1, true), last("InfoMessage").text)
+    assert(io.open(tmp .. "/Library29/Reads/Scan.pdf") and io.open(tmp .. "/Library29/Reads/Notes.pdf"), "both here")
+    eq(find(m, "Scan").mandatory:find("☁", 1, true), nil, "no longer a cloud")
+    m.close_callback()
+    -- settings
+    local odm2 = p:browseOnlyMenu()
+    local labels = {}
+    for _i, it in ipairs(odm2) do labels[#labels + 1] = it.text_func and it.text_func() or it.text end
+    local all = table.concat(labels, "|")
+    assert(all:find("Remove after finishing: off", 1, true) and all:find("Keep downloaded: all", 1, true)
+        and all:find("Ask before a download", 1, true) and all:find("Tidy messy file names", 1, true), all)
+    os.execute("pkill -f 'spec/server.py " .. (port + 1) .. "'")
     eq(#unnamed, 0, "unnamed full-screen lists: " .. table.concat(unnamed, ", "))
 end)
 os.execute("pkill -f 'spec/server.py " .. port .. "'")

@@ -434,6 +434,16 @@ end
 -------------------------------------------------------------------------------
 
 local OD_LABEL = { pdf = "PDF", cbz = "CBZ", epub = "EPUB", kepub = "KEPUB", azw3 = "AZW3", mobi = "MOBI" }
+local OD_REMOVE = { 0, 1, 7 }            -- days after finishing
+local OD_KEEP = { 0, 5, 10, 20, 50 }     -- browse-only books kept on the device
+local OD_ASK = { "untrusted", "always", "off" }
+local OD_ASK_LABEL = { untrusted = _("not on trusted Wi-Fi, or low battery"), always = _("always for big files, or low battery"),
+                       off = _("never") }
+
+local function odCycle(list, cur)
+    for i, v in ipairs(list) do if v == cur then return list[i % #list + 1] end end
+    return list[1]
+end
 
 function LS:browseOnlyMenu()
     local items = {}
@@ -455,6 +465,47 @@ function LS:browseOnlyMenu()
         help_text = _("Files the Library got from a Telegram channel or group. Needs a Library that names the source of a file (library:source); with an older one, use the format switches above."),
         checked_func = function() return self:get("ondemand_telegram", true) end,
         callback = function() self:set("ondemand_telegram", not self:get("ondemand_telegram", true)) end,
+    }
+    items[#items + 1] = {
+        text_func = function()
+            local d = self:get("ondemand_remove_days", 0)
+            return T(_("Remove after finishing: %1"), d == 0 and _("off") or d == 1 and _("after 1 day") or T(_("after %1 days"), d))
+        end,
+        keep_menu_open = true,
+        help_text = _("A browse-only book you finished is deleted from this device after this long. It stays in the Library list with ☁ (tap to get it again), your reading data and notes stay, and it is listed under Removed books to bring back."),
+        callback = function(tm)
+            self:set("ondemand_remove_days", odCycle(OD_REMOVE, self:get("ondemand_remove_days", 0)))
+            if tm and tm.updateItems then tm:updateItems() end
+        end,
+    }
+    items[#items + 1] = {
+        text_func = function()
+            local n = self:get("ondemand_keep", 0)
+            return T(_("Keep downloaded: %1"), n == 0 and _("all") or T(_("the last %1"), n))
+        end,
+        keep_menu_open = true,
+        help_text = _("Keep only the last N browse-only books you downloaded: the oldest go first (not one that is open, kept offline or on Read later). They also go first when a download needs room (Keep free at least, Storage budget). Each is listed under Removed books."),
+        callback = function(tm)
+            self:set("ondemand_keep", odCycle(OD_KEEP, self:get("ondemand_keep", 0)))
+            if tm and tm.updateItems then tm:updateItems() end
+        end,
+    }
+    items[#items + 1] = {
+        text_func = function()
+            return T(_("Ask before a download: %1"), OD_ASK_LABEL[self:get("ondemand_ask", "untrusted")] or _("never"))
+        end,
+        keep_menu_open = true,
+        help_text = _("Before a browse-only book downloads, ask when it is big (Big books: over N MB, next to Bandwidth-friendly mode) and the device is not on a trusted Wi-Fi network (a phone hotspot or mobile data), or when the battery is below the battery rule."),
+        callback = function(tm)
+            self:set("ondemand_ask", odCycle(OD_ASK, self:get("ondemand_ask", "untrusted")))
+            if tm and tm.updateItems then tm:updateItems() end
+        end,
+    }
+    items[#items + 1] = {
+        text = _("Tidy messy file names"), keep_menu_open = true,
+        help_text = _("Show “The_Martian_final (2).pdf” as “The Martian” in the Library list. Only the title shown changes."),
+        checked_func = function() return self:get("tidy_titles", true) end,
+        callback = function() self:set("tidy_titles", not self:get("tidy_titles", true)) end,
     }
     items[#items + 1] = {
         text = _("Browse-only folders…"),
