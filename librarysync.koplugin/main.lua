@@ -19,7 +19,7 @@ local dlog = require("librarysync/debuglog")
 local progressmod = require("librarysync/progress")
 local conflicts = require("librarysync/conflicts")
 
-local VERSION = "2.9.1"
+local VERSION = "2.10"
 
 -- The running background sync. Module-level, so it survives the switch between the file
 -- browser's and the reader's plugin instances.

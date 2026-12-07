@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.10 (2026-12-07)
+
+Browse-only (☁) books, such as Telegram PDFs, now work in a simpler way:
+
+* In a folder they show **just their name** (and ☁). The size is no longer shown in the list; it is shown
+  when you tap the book.
+* Tap one and it asks **Download “name”?** with the size, page count and any Wi-Fi or battery note. Nothing
+  is fetched until you choose **Download**. The book then opens.
+* Tap a browse-only book that is already downloaded and choose **Open** or **Remove from this device**.
+  Removing deletes the file, and the book goes back to just its name in the list. It is still browse only,
+  and your reading data is kept. Tap it again to download it again.
+* Other settings are unchanged: Remove after finishing and Keep downloaded stay off unless you turn them on.
+
 ## v2.9.1 (2026-12-07)
 
 * Fixed: **folders slow to open and the device hanging** in the file browser after a sync. When a sync
