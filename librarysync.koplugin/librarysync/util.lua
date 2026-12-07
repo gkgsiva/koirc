@@ -107,7 +107,17 @@ function M.resolve(base, href)
     return dir .. href
 end
 
+local ok_lfs, lfs = pcall(require, "libs/libkoreader-lfs")
+if not ok_lfs then ok_lfs, lfs = pcall(require, "lfs") end
+if not ok_lfs then lfs = nil end
+
 function M.file_size(path)
+    if lfs then
+        -- a stat, not an open: this runs for every book in a list
+        local a = lfs.attributes(path)
+        if a == nil then return nil end
+        if type(a) == "table" and a.size then return a.mode == "file" and a.size or nil end
+    end
     local f = io.open(path, "rb")
     if not f then return nil end
     local n = f:seek("end")
@@ -191,6 +201,21 @@ function M.load_table(path)
     if not chunk then return nil end
     local ok, t = pcall(chunk)
     if ok and type(t) == "table" then return t end
+end
+
+--- load_table for big files read often and changed rarely (the catalog): kept in memory and
+-- read again only when the file's size or time changed. Callers must not change the table
+-- without saving it.
+local cached = {}
+function M.load_cached(path)
+    if not (lfs and path) then return M.load_table(path) end
+    local a = lfs.attributes(path)
+    if type(a) ~= "table" then cached[path] = nil return M.load_table(path) end
+    local c = cached[path]
+    if c and c.size == a.size and c.mtime == a.modification then return c.t end
+    local t = M.load_table(path)
+    cached[path] = t and { size = a.size, mtime = a.modification, t = t } or nil
+    return t
 end
 
 return M

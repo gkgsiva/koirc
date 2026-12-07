@@ -748,24 +748,48 @@ function LibrarySync:updateCoverBrowser(paths)
     local BIM = package.loaded["bookinfomanager"]
     if type(BIM) ~= "table" then return 0 end
     local covers = paths.covers or {}
+    local okd, DocSettings = pcall(require, "docsettings")
+    -- one transaction for the lot: each single write would wait for the flash storage
+    local db = BIM.openDbConnection and pcall(BIM.openDbConnection, BIM) and BIM.db_conn
+    local stmt
+    if db then
+        local ok = pcall(db.exec, db, "BEGIN;")
+        if ok and BIM.setBookInfoProperties then
+            local okp, st = pcall(db.prepare, db, "UPDATE bookinfo SET title=?, authors=?, series=?, series_index=?, "
+                .. "description=? WHERE directory=? AND filename=?;")
+            stmt = okp and st or nil
+        elseif not ok then
+            db = nil
+        end
+    end
     local n = 0
     for _i, p in ipairs(paths) do
         if covers[p] or not BIM.setBookInfoProperties then
             if BIM.deleteBookInfo then pcall(BIM.deleteBookInfo, BIM, p) n = n + 1 end
         else
-            local okd, DocSettings = pcall(require, "docsettings")
             local file = okd and DocSettings.findCustomMetadataFile and DocSettings:findCustomMetadataFile(p)
             local custom = file and DocSettings.openSettingsFile(file)
             local props = custom and custom:readSetting("custom_props")
             if type(props) == "table" then
-                pcall(BIM.setBookInfoProperties, BIM, p, {
-                    title = props.title or false, authors = props.authors or false,
-                    series = props.series or false, series_index = props.series_index or false,
-                    description = props.description or false,
-                })
+                local dir, name = p:match("^(.*/)([^/]+)$")
+                if stmt and dir then
+                    pcall(function()
+                        stmt:bind(props.title, props.authors, props.series, props.series_index, props.description, dir, name)
+                        stmt:step()
+                        stmt:clearbind():reset()
+                    end)
+                else
+                    pcall(BIM.setBookInfoProperties, BIM, p, {
+                        title = props.title or false, authors = props.authors or false,
+                        series = props.series or false, series_index = props.series_index or false,
+                        description = props.description or false,
+                    })
+                end
             end
         end
     end
+    if stmt and stmt.close then pcall(stmt.close, stmt) end
+    if db then pcall(db.exec, db, "COMMIT;") end
     return n
 end
 

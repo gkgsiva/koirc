@@ -894,6 +894,20 @@ local ok, err = pcall(function()
         package.loaded["bookinfomanager"] = nil
         assert(deleted["/b.epub"] and not deleted["/a.epub"], "only the new cover is dropped")
         eq(set["/a.epub"].title, "New") eq(set["/a.epub"].series, "S") eq(set["/a.epub"].authors, false)
+        -- with the cover browser's database at hand: one transaction, one statement for the lot
+        local sql, bound = {}, {}
+        local db = { exec = function(_, q) sql[#sql + 1] = q end,
+            prepare = function(_, q) sql[#sql + 1] = q return {
+                bind = function(st, ...) bound[#bound + 1] = { ... } return st end,
+                step = function() end, clearbind = function(st) return st end, reset = function() end } end }
+        package.loaded["bookinfomanager"] = { db_conn = db, openDbConnection = function() end,
+            deleteBookInfo = function(_, path) deleted[path] = "db" end, setBookInfoProperties = function() error("not used") end }
+        package.loaded["docsettings"] = DS
+        p:updateCoverBrowser({ "/x/a.epub", "/x/b.epub", "/x/c.epub", covers = { ["/x/c.epub"] = true } })
+        package.loaded["docsettings"] = nil
+        package.loaded["bookinfomanager"] = nil
+        eq(sql[1], "BEGIN;") eq(sql[#sql], "COMMIT;") eq(#bound, 2) eq(deleted["/x/c.epub"], "db")
+        eq(bound[1][1], "New") eq(bound[1][6], "/x/") eq(bound[1][7], "a.epub")
     end
     os.execute("pkill -f 'spec/server.py " .. (port + 1) .. "'")
     eq(#unnamed, 0, "unnamed full-screen lists: " .. table.concat(unnamed, ", "))

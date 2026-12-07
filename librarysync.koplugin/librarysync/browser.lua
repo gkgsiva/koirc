@@ -85,7 +85,7 @@ local function sorted(list, cmp)
 end
 
 function Browser:catalog()
-    local cat = util.load_table(self.plugin:config().catalog_path)
+    local cat = util.load_cached(self.plugin:config().catalog_path)
     if cat and type(cat.books) == "table" then return cat end
 end
 
