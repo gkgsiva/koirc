@@ -131,7 +131,7 @@ function Browser:markItem(cfg, item, state, queue, ctx)
             left = require("librarysync/estimate").short(secs)
         end
     end
-    -- browse only and not here: a cloud and the size, so you know what a tap will fetch
+    -- browse only and not here: just the name and a small cloud (a tap asks before downloading)
     local cloud = not have and not queued and ondemand.is(cfg, item.file, item.book and item.book.folders)
     item.browse_only = cloud or nil
     -- a download that stopped part way: how far it got (a tap continues from there)
@@ -140,7 +140,6 @@ function Browser:markItem(cfg, item, state, queue, ctx)
     if cloud then
         cloudText = "☁ " .. (part > 0 and item.file.size
             and string.format("◐%d%% ", math.floor(part * 100 / item.file.size)) or "")
-            .. ondemand.size_text(item.file.size) .. " "
     end
     item.mandatory = (pinned and "📌" or "") .. (have and "✓ " or queued and "⏳ " or "")
         .. cloudText
@@ -828,7 +827,14 @@ function Browser:openBook(item)
     local file = item.file
     local cfg = self.plugin:config()
     local path = self:localCopy(cfg, item, self:loadState())
+    local browse = ondemand.is(cfg, file, item.book and item.book.folders)
     if path then
+        if browse and path ~= cfg.open_path then
+            -- a browse-only book that was downloaded: open it, or take it off the device again
+            -- (it stays in the list by name, tap to download it again)
+            self:downloadedChoice(item, path)
+            return
+        end
         self:close()
         self.plugin:openFile(path)
         return
@@ -838,37 +844,86 @@ function Browser:openBook(item)
     -- Into the open folder, else the book's first Library folder (the next sync copies it to
     -- its other folders), else straight into the download folder.
     local dir = item.folder_title or (file.folders or {})[1]
-    local queued = self:queue()[file.key] ~= nil
-    local browse = ondemand.is(cfg, file, item.book and item.book.folders)
     local size = ondemand.size_text(file.size)
     local pages = pagesOf(item)
     local part = ondemand.partial(self:destOf(cfg, item), file)
-    local what = size ~= "" and (pages and (size .. ", " .. T(_("%1 pages"), pages)) or size)
-        or (pages and T(_("%1 pages"), pages) or "")
+    if browse then
+        -- browse only: just the name in the list; a tap asks, and only a yes downloads it
+        self:askDownload(item, dir, size, pages, part)
+        return
+    end
+    local queued = self:queue()[file.key] ~= nil
     local first
     if part > 0 then
         -- an earlier download stopped part way: a tap continues it (Range request)
-        first = T(_("Continue download%1 · %2 of %3"), browse and _(" and open") or "",
-                  ondemand.size_text(part), size ~= "" and size or "?")
-    elseif browse then
-        first = T(_("Download and open%1"), size ~= "" and (" · " .. size) or "")
+        first = T(_("Continue download · %1 of %2"), ondemand.size_text(part), size ~= "" and size or "?")
     else
         first = T(_("Download now into %1"), dir or cfg.base)
     end
     local ButtonDialog = require("ui/widget/buttondialog")
     local dlg
     dlg = ButtonDialog:new{
-        title = browse and T(_("“%1” is browse only%2: it downloads when you open it."), file.name,
-                             what ~= "" and (" (" .. what .. ")") or "")
-            or T(_("“%1” is not on the device yet."), file.name),
+        title = T(_("“%1” is not on the device yet."), file.name),
         buttons = {
             {{ text = first, callback = function()
                 UIManager:close(dlg)
-                self:downloadNow(item, dir, browse)
+                self:downloadNow(item, dir, false)
             end }},
             {{ text = queued and _("Remove from Read later") or _("Read later (download at the next sync)"), callback = function()
                 UIManager:close(dlg)
                 self:toggleQueue(item, dir)
+            end }},
+            {{ text = _("Cancel"), callback = function() UIManager:close(dlg) end }},
+        },
+    }
+    UIManager:show(dlg)
+end
+
+--- Tap on a browse-only book that is not on the device: "Download?" (with the size, the page
+-- count and any size/battery note), and only on Download is it fetched (then opened).
+function Browser:askDownload(item, dir, size, pages, part)
+    local file = item.file
+    local what = size ~= "" and (pages and (size .. ", " .. T(_("%1 pages"), pages)) or size)
+        or (pages and T(_("%1 pages"), pages) or "")
+    local text
+    if part > 0 then
+        text = T(_("Continue downloading “%1”?\n\n%2 of %3 is here already."), file.name,
+                 ondemand.size_text(part), size ~= "" and size or "?")
+    else
+        text = T(_("Download “%1”?%2"), file.name, what ~= "" and ("\n\n" .. what) or "")
+    end
+    if self.plugin.downloadWarnings then
+        local left = file.size and math.max(0, file.size - part) or nil
+        local okw, why = pcall(self.plugin.downloadWarnings, self.plugin, left)
+        if okw and why and #why > 0 then
+            text = text .. "\n\n" .. T(_("Note: %1."), table.concat(why, _(", and ")))
+        end
+    end
+    UIManager:show(ConfirmBox:new{
+        text = text,
+        ok_text = part > 0 and _("Continue") or _("Download"),
+        ok_callback = function() self:downloadNow(item, dir, true, true) end,
+    })
+end
+
+--- Tap on a browse-only book that is on the device: Open, or Remove from this device (back to
+-- just its name in the list).
+function Browser:downloadedChoice(item, path)
+    local file = item.file
+    local ButtonDialog = require("ui/widget/buttondialog")
+    local size = ondemand.size_text(util.file_size(path) or file.size)
+    local dlg
+    dlg = ButtonDialog:new{
+        title = T(_("“%1” is downloaded%2."), file.name, size ~= "" and (" (" .. size .. ")") or ""),
+        buttons = {
+            {{ text = _("Open"), callback = function()
+                UIManager:close(dlg)
+                self:close()
+                self.plugin:openFile(path)
+            end }},
+            {{ text = _("Remove from this device"), callback = function()
+                UIManager:close(dlg)
+                self:removeDownload(item, path, true)
             end }},
             {{ text = _("Cancel"), callback = function() UIManager:close(dlg) end }},
         },
@@ -1063,7 +1118,7 @@ function Browser:details(item)
         or self:queue()[f.key] and _("Not on this device yet: on the Read later list.") or _("Not on this device yet.")
     local browse, why = ondemand.is(cfg, f, b.folders)
     if browse then
-        lines[#lines + 1] = T(_("Browse only (%1): syncs leave it out; it downloads when you open it."), _(WHY[why] or why or ""))
+        lines[#lines + 1] = T(_("Browse only (%1): syncs leave it out; tap it to download it."), _(WHY[why] or why or ""))
     end
     local part = not path and ondemand.partial(self:destOf(cfg, item), f) or 0
     if part > 0 then
@@ -1096,7 +1151,7 @@ function Browser:details(item)
         local dir = item.folder_title or (f.folders or {})[1]
         row[#row + 1] = { text = self:queue()[f.key] and _("Remove from Read later") or _("Read later"),
                           callback = function() UIManager:close(viewer) self:toggleQueue(item, dir) end }
-        row[#row + 1] = { text = part > 0 and _("Continue download") or browse and _("Download and open") or _("Download"),
+        row[#row + 1] = { text = part > 0 and _("Continue download") or _("Download"),
                           callback = function() UIManager:close(viewer) self:downloadNow(item, dir, browse) end }
     end
     -- cover and page count, asked of the Library only when you press them
@@ -1217,7 +1272,7 @@ end
 
 --- Delete the downloaded copy of one book (every place the sync put it). It stays in the
 -- Library list, marked ☁ when it is browse only; tap it to download it again.
-function Browser:removeDownload(item, path)
+function Browser:removeDownload(item, path, noconfirm)
     local cfg, state = self.plugin:config(), self:loadState()
     local f = item.file
     local paths, size = {}, 0
@@ -1227,22 +1282,24 @@ function Browser:removeDownload(item, path)
     if #paths == 0 then paths[1] = path size = util.file_size(path) or 0 end
     table.sort(paths)
     local title = item.book and item.book.title or f.name
+    local function remove()
+        local extras = require("librarysync/extras")
+        local names = extras.remove_books(cfg, { { key = f.key, paths = paths, size = size, file = f, title = title } }, "manual")
+        self:refresh()
+        pcall(function()
+            local FileManager = require("apps/filemanager/filemanager")
+            if FileManager.instance then FileManager.instance:onRefresh() end
+        end)
+        if #names > 0 then
+            UIManager:show(InfoMessage:new{ text = T(_("Removed “%1” from this device."), title), timeout = 2 })
+        end
+    end
+    if noconfirm then remove() return end
     UIManager:show(ConfirmBox:new{
-        text = T(_("Remove the download of “%1” (%2)?\n\nIt stays in the Library list, with your reading data and notes; open it again to download it."),
+        text = T(_("Remove the download of “%1” (%2)?\n\nIt stays in the Library list, with your reading data and notes; tap it to download it again."),
             title, ondemand.size_text(size) ~= "" and ondemand.size_text(size) or "0 MB"),
         ok_text = _("Remove"),
-        ok_callback = function()
-            local extras = require("librarysync/extras")
-            local names = extras.remove_books(cfg, { { key = f.key, paths = paths, size = size, file = f, title = title } }, "manual")
-            self:refresh()
-            pcall(function()
-                local FileManager = require("apps/filemanager/filemanager")
-                if FileManager.instance then FileManager.instance:onRefresh() end
-            end)
-            if #names > 0 then
-                UIManager:show(InfoMessage:new{ text = T(_("Removed “%1” from this device."), title), timeout = 2 })
-            end
-        end,
+        ok_callback = remove,
     })
 end
 

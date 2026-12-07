@@ -93,9 +93,10 @@ synced `Library` folder is also available offline.
   folder* still works for them. Books that fall out of a *Newest N* folder and were never opened are offered for
   removal in the sync preview.
 * **Browse only: download when opened** (v2.8): some books are listed in the Library but never
-  downloaded by a sync (normal, quick, background, Wi-Fi retry, preview). They show **☁ and their size**;
-  tap one and choose **Download and open** to fetch just that file and open it. Long-press a downloaded
-  one and choose **Remove download** to free the space: it stays in the list, with your reading data.
+  downloaded by a sync (normal, quick, background, Wi-Fi retry, preview). They show **just their name
+  and ☁**. Tap one and it asks **Download?** (with the size and page count); only a yes fetches that file,
+  then it opens. Tap a downloaded one for **Open** or **Remove from this device**: removing frees the
+  space and it goes back to just its name in the list, still browse only, with your reading data (v2.10).
   Browse only are: **PDF files** (by default; tick other formats under *Settings ▸ Browse only*),
   **files the Library got from Telegram** channels or groups (needs Library v1.56.1, which names a
   file's source), folders set to *Browse only*, and books you set yourself (long-press ▸ *Browse only*;
