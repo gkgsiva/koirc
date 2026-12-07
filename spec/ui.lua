@@ -876,6 +876,25 @@ local ok, err = pcall(function()
     local all = table.concat(labels, "|")
     assert(all:find("Remove after finishing: off", 1, true) and all:find("Keep downloaded: all", 1, true)
         and all:find("Ask before a download", 1, true) and all:find("Tidy messy file names", 1, true), all)
+    -- v2.9.1: new book info is written into the cover browser's entry; only a new cover drops it
+    do
+        local deleted, set = {}, {}
+        package.loaded["bookinfomanager"] = {
+            deleteBookInfo = function(_, path) deleted[path] = true end,
+            setBookInfoProperties = function(_, path, props) set[path] = props end,
+        }
+        local DS = {}
+        package.loaded["docsettings"] = DS
+        DS.findCustomMetadataFile = function(_, path) return path .. ".sdr/custom_metadata.lua" end
+        DS.openSettingsFile = function()
+            return { readSetting = function(_, k) return k == "custom_props" and { title = "New", series = "S" } or nil end }
+        end
+        eq(p:updateCoverBrowser({ "/a.epub", "/b.epub", covers = { ["/b.epub"] = true } }), 1)
+        package.loaded["docsettings"] = nil
+        package.loaded["bookinfomanager"] = nil
+        assert(deleted["/b.epub"] and not deleted["/a.epub"], "only the new cover is dropped")
+        eq(set["/a.epub"].title, "New") eq(set["/a.epub"].series, "S") eq(set["/a.epub"].authors, false)
+    end
     os.execute("pkill -f 'spec/server.py " .. (port + 1) .. "'")
     eq(#unnamed, 0, "unnamed full-screen lists: " .. table.concat(unnamed, ", "))
 end)

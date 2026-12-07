@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.9.1 (2026-12-07)
+
+* Fixed: **folders slow to open and the device hanging** in the file browser after a sync. When a sync
+  updated covers and book info, it dropped those books from the cover browser's memory, so the file browser
+  (and ZenOS's Library) had to open every one of them again, up to 100 books per sync. Now new titles,
+  authors and series are written straight into the cover browser's entry; only a book whose cover changed is
+  read again. Books whose info on the device is already the same are left alone.
+
 ## v2.9 (2026-12-05)
 
 Browse-only (☁) books, mostly PDFs and Telegram files, get eight improvements:

@@ -19,7 +19,7 @@ local dlog = require("librarysync/debuglog")
 local progressmod = require("librarysync/progress")
 local conflicts = require("librarysync/conflicts")
 
-local VERSION = "2.9"
+local VERSION = "2.9.1"
 
 -- The running background sync. Module-level, so it survives the switch between the file
 -- browser's and the reader's plugin instances.
@@ -740,6 +740,35 @@ end
 --- Statuses and ratings set elsewhere (another device, the web app, Hardcover), fetched by
 -- the last sync: written to KOReader's book data (Finished, Reading, On hold for Did not
 -- finish; the rating as whole stars). Returns the number of books changed.
+--- Tell the cover browser about new book info. Title, authors and series are written straight
+-- into its entry; only a book whose cover changed is dropped, so that it is read again. Dropping
+-- every changed book (as before v2.9.1) made the file browser open each of them again, which
+-- made folders slow to open and the device hang after a sync.
+function LibrarySync:updateCoverBrowser(paths)
+    local BIM = package.loaded["bookinfomanager"]
+    if type(BIM) ~= "table" then return 0 end
+    local covers = paths.covers or {}
+    local n = 0
+    for _i, p in ipairs(paths) do
+        if covers[p] or not BIM.setBookInfoProperties then
+            if BIM.deleteBookInfo then pcall(BIM.deleteBookInfo, BIM, p) n = n + 1 end
+        else
+            local okd, DocSettings = pcall(require, "docsettings")
+            local file = okd and DocSettings.findCustomMetadataFile and DocSettings:findCustomMetadataFile(p)
+            local custom = file and DocSettings.openSettingsFile(file)
+            local props = custom and custom:readSetting("custom_props")
+            if type(props) == "table" then
+                pcall(BIM.setBookInfoProperties, BIM, p, {
+                    title = props.title or false, authors = props.authors or false,
+                    series = props.series or false, series_index = props.series_index or false,
+                    description = props.description or false,
+                })
+            end
+        end
+    end
+    return n
+end
+
 function LibrarySync:applyRemoteStatus()
     local rp = self:dataPath("remote_status")
     local remote = util.load_table(rp)
@@ -2427,11 +2456,7 @@ function LibrarySync:afterResult(cfg, res, foreground)
     local ok_s, n_status = pcall(self.applyRemoteStatus, self)
     res.status_applied = ok_s and n_status or 0
     if res.meta_paths and #res.meta_paths > 0 then
-        -- the cover browser shows the new covers and info once it looks at the books again
-        local BIM = package.loaded["bookinfomanager"]
-        if type(BIM) == "table" and BIM.deleteBookInfo then
-            for _i, p in ipairs(res.meta_paths) do pcall(BIM.deleteBookInfo, BIM, p) end
-        end
+        pcall(self.updateCoverBrowser, self, res.meta_paths)
     end
     if res.update and cfg.auto then
         notify(T(_("Library sync %1 is out. Library sync settings ▸ Update available."), res.update))

@@ -423,14 +423,16 @@ package.preload["docsettings"] = function()
         SIDE[p] = d
         return { readSetting = function(_, k) return d[k] end, saveSetting = function(_, k, v) d[k] = v end, flush = function() end }
     end
-    function DS.openSettingsFile()
+    function DS.openSettingsFile(file)
+        local p = file and file:match("^(.*)%.sdr/custom_metadata%.lua$")
         local o = { data = {} }
+        if p and CUSTOM[p] then for k, v in pairs(CUSTOM[p]) do o.data[k] = v end end
         function o:readSetting(k) return self.data[k] end
         function o:saveSetting(k, v) self.data[k] = v end
         function o:flushCustomMetadata(path) CUSTOM[path] = self.data return true end
         return o
     end
-    function DS:findCustomMetadataFile() return nil end
+    function DS:findCustomMetadataFile(p) return CUSTOM[p] and (p .. ".sdr/custom_metadata.lua") or nil end
     function DS:flushCustomCover(path, img) COVERS[path] = readFile(img) return true end
     return DS
 end
@@ -473,6 +475,18 @@ local function v23(port)
         eq(CUSTOM[dune].custom_props.authors, "Frank Herbert") eq(CUSTOM[dune].custom_props.description, "About Dune.epub")
         eq(COVERS[dune], "JPEGDATA")
         eq(#(sync.run(c).meta_paths or {}), 0, "unchanged books are left alone")
+        assert(r.meta_paths.covers[dune], "a new cover is marked, so the cover browser reads it again")
+        -- v2.9.1: the remembered state is lost, but the info on the device is the same: books
+        -- whose cover is not fetched again are left alone (the file browser does not reopen them)
+        do
+            local st = util.load_table(c.state_path)
+            st.meta_sig = {}
+            util.save_table(c.state_path, st)
+            local before = COVERS[emma]
+            local m = sync.run(c).meta_paths or {}
+            for _, p in ipairs(m) do assert(m.covers[p], "only books with a cover again: " .. p) end
+            eq(COVERS[emma], before)
+        end
 
         -- did not finish, a rating, a review and a highlight go to the Library
         SIDE[emma] = { summary = { status = "abandoned", rating = 4, note = "Fun" },

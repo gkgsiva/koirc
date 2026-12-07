@@ -644,6 +644,14 @@ local function strip_series(summary)
     return (summary:gsub("^Series: [^\n]*\n?\n?", ""))
 end
 
+local function same_props(a, b)
+    if type(a) ~= "table" then return false end
+    for _, k in ipairs({ "title", "authors", "series", "series_index", "description" }) do
+        if a[k] ~= b[k] then return false end
+    end
+    return true
+end
+
 local function signature(b, summary)
     return table.concat({ b.title or "", table.concat(b.authors or {}, ","), b.series or "", b.number or "",
                           b.cover or "", tostring(#(summary or "")) }, "|")
@@ -658,7 +666,7 @@ function M.refresh_meta(cfg, cat, state, progress, force)
     if not (DocSettings and DocSettings.openSettingsFile and cat and cat.books) then return {} end
     local summaries = cfg.summaries_path and util.load_table(cfg.summaries_path) or {}
     local sigs = state.meta_sig or {}
-    local changed, newsig, count = {}, {}, 0
+    local changed, newsig, count = { covers = {} }, {}, 0
     for _, b in ipairs(cat.books) do
         if count >= M.META_MAX then break end
         local summary = summaries[b.id]
@@ -695,9 +703,15 @@ function M.refresh_meta(cfg, cat, state, progress, force)
                     description = (summary and strip_series(summary) ~= "") and strip_series(summary) or nil,
                 }
                 for path in pairs(rec) do
-                    if util.file_size(path) then
-                        local existing = DocSettings.findCustomMetadataFile and DocSettings:findCustomMetadataFile(path)
-                        local custom = DocSettings.openSettingsFile(existing or nil)
+                    local existing = util.file_size(path)
+                        and DocSettings.findCustomMetadataFile and DocSettings:findCustomMetadataFile(path)
+                    local custom = util.file_size(path) and DocSettings.openSettingsFile(existing or nil)
+                    -- same info already written (e.g. the state was reset): leave the book and the
+                    -- cover browser's entry alone, so it is not read again
+                    if custom and not cover_tmp and existing and same_props(custom:readSetting("custom_props"), props) then
+                        custom = nil
+                    end
+                    if custom then
                         if not custom:readSetting("doc_props") then
                             local orig
                             local sidecar = DocSettings.findSidecarFile and DocSettings:findSidecarFile(path)
@@ -713,6 +727,7 @@ function M.refresh_meta(cfg, cat, state, progress, force)
                             pcall(DocSettings.flushCustomCover, DocSettings, path, cover_tmp)
                         end
                         changed[#changed + 1] = path
+                        if cover_tmp then changed.covers[path] = true end
                     end
                 end
                 if cover_tmp then os.remove(cover_tmp) end
