@@ -59,7 +59,7 @@ local stubs = {
     ["ffi/util"] = { template = function(s, ...) local a = { ... } return (s:gsub("%%(%d)", function(i) return tostring(a[tonumber(i)]) end)) end },
     ["device"] = { screen = { getWidth = function() return 600 end, getHeight = function() return 800 end } },
     ["apps/reader/readerui"] = { showReader = function(_, p) opened[#opened + 1] = p end },
-    ["apps/filemanager/filemanager"] = {},
+    ["apps/filemanager/filemanager"] = { addFileDialogButtons = function(W, id, f) W.rows = W.rows or {} W.rows[id] = f end },
 }
 for k, v in pairs(stubs) do package.preload[k] = function() return v end end
 _G.G_reader_settings = { readSetting = function() return tmp end }
@@ -731,7 +731,7 @@ local ok, err = pcall(function()
     assert(last("InfoMessage").text:find(dpath, 1, true), last("InfoMessage").text)
     local rep = io.open(dpath, "rb"):read("*a")
     assert(rep:find("== State ==", 1, true) and rep:find("progress conflicts:", 1, true), rep)
-    assert(rep:find("Plugin version: 2.10", 1, true) and rep:find("last crash line", 1, true)
+    assert(rep:find("Plugin version: 2.11", 1, true) and rep:find("last crash line", 1, true)
         and rep:find("health: GET", 1, true), rep)
     assert(not rep:find("sekrit") and not rep:find('"pw"', 1, true) and rep:find("password = (set, hidden)", 1, true), rep)
 
@@ -922,6 +922,45 @@ local ok, err = pcall(function()
         eq(bound[1][1], "New") eq(bound[1][6], "/x/") eq(bound[1][7], "a.epub")
     end
     os.execute("pkill -f 'spec/server.py " .. (port + 1) .. "'")
+
+    -- v2.11: browse-only books in a mirrored collection are ☁ placeholders; opening one asks,
+    -- downloads and opens it, and long-press "Remove download (keep ☁)" puts the placeholder back
+    os.execute(string.format("python3 -I spec/server.py %d tgcoll >/dev/null 2>&1 &", port + 2))
+    for _ = 1, 50 do local c = socket.tcp() if c:connect("127.0.0.1", port + 2) then c:close() break end socket.sleep(0.1) end
+    p:set("server", "http://127.0.0.1:" .. (port + 2))
+    p:set("base", tmp .. "/Library211")
+    p:set("collections", "shelves")
+    p:installCloud()  -- the file browser's instance again (the reader instances above share no settings here)
+    p:syncNow()
+    if last("ConfirmBox") and last("ConfirmBox").ok_text == "Start" then last("ConfirmBox").ok_callback() end
+    p:updateCollections(true)
+    local picks = RC.coll["Telegram picks"]
+    assert(picks, "collection made")
+    local stub
+    for path in pairs(picks) do if path:find("Telegram Novel ☁.html", 1, true) then stub = path end end
+    assert(stub and p:isCloudStub(stub) and io.open(stub), "placeholder file in the collection")
+    -- opened from the collection (KOReader ends every open in ReaderUI:showReader)
+    local n1 = #opened
+    require("apps/reader/readerui"):showReader(stub)
+    eq(#opened, n1, "nothing opened before the answer")
+    local dq = last("ConfirmBox")
+    assert(dq.text:find("Download “Telegram Novel.epub”?", 1, true), dq.text)
+    dq.ok_callback()
+    local real = tmp .. "/Library211/Telegram picks/Telegram Novel.epub"
+    eq(opened[#opened], real, "the downloaded book opens: " .. tostring(last("InfoMessage") and last("InfoMessage").text) .. " / " .. tostring(last("ConfirmBox") and last("ConfirmBox").text))
+    assert(picks[real] and not picks[stub], "the file took the placeholder's place")
+    -- long-press on it: Remove download (keep ☁)
+    local FM = stubs["apps/filemanager/filemanager"]
+    eq(FM.rows.librarysync_cloud(tmp .. "/Library211/Telegram picks/Other.epub", true), nil, "not on other books")
+    local row = FM.rows.librarysync_cloud(real, true)
+    assert(row and row[1].text:find("keep ☁", 1, true), "Remove offered")
+    row[1].callback()
+    last("ConfirmBox").ok_callback()
+    eq(io.open(real), nil, "file deleted")
+    assert(picks[stub] and not picks[real], "placeholder back in the collection")
+    local srow = FM.rows.librarysync_cloud(stub, true)
+    assert(srow and srow[1].text:find("Download", 1, true), "placeholder long-press offers Download")
+    os.execute("pkill -f 'spec/server.py " .. (port + 2) .. "'")
     eq(#unnamed, 0, "unnamed full-screen lists: " .. table.concat(unnamed, ", "))
 end)
 os.execute("pkill -f 'spec/server.py " .. port .. "'")

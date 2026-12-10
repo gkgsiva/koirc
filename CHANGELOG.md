@@ -1,13 +1,32 @@
 # Changelog
 
-## v2.10.1 (2026-12-10)
+## v2.11.1 (2026-12-10)
 
 * Fixed: a **collection made in the Library web app did not show up** in KOReader's collections until a
   full sync. Quick syncs (and *Sync automatically: when Wi-Fi connects*) only asked for new books, and the
   books in a new collection are usually not new. Now every quick sync also reads the folder list (one
   small request): a collection, list or folder that is new, or whose book count changed, is read again, its
-  books are downloaded, and the KOReader collection is made or updated. Collections deleted in the web app
+  books are downloaded (browse-only ones get their ☁ placeholder), and the KOReader collection is made or updated. Collections deleted in the web app
   are taken out of the catalog too.
+
+## v2.11 (2026-12-10)
+
+* New: **browse-only (☁) books show in the mirrored KOReader collections.** A collection made from
+  Telegram books used to look empty on the device, because KOReader collections only held downloaded
+  books. Now each browse-only book that is not downloaded is in its collection as a ☁ placeholder (title
+  and author, "☁" in the name).
+* Tap a placeholder: it asks **Download “name”?** (size, pages, any Wi-Fi or battery note), downloads the
+  book (continuing a stopped download) and opens it. The downloaded book takes the placeholder's place in
+  the collection. This works from KOReader's Collections and from ZenOS's Collections tab, also while a
+  book is open.
+* Long-press a downloaded browse-only book: **Remove download (keep ☁)** deletes the file and puts the ☁
+  placeholder back. Long-press a placeholder: **☁ Download from the Library**.
+* *Browse only ▸ Files from Telegram channels* is unchanged: switch it off and those books sync as
+  normal books, in the same place in the collection.
+* How: KOReader drops collection entries whose file is missing, so a placeholder is a tiny page in
+  `koreader/settings/librarysync-cloud/` (outside your Library folders, so the file browser never shows
+  it). On newer ZenOS the placeholders are also a ZenOS book source, so opening one never marks it as
+  being read.
 
 ## v2.10 (2026-12-07)
 
