@@ -139,6 +139,12 @@ synced `Library` folder is also available offline.
   device, updated after each sync (and with *Update KOReader collections now*). Read them in KOReader's
   Collections (in ZenOS: the Collections tab). Books you add to these collections yourself are kept;
   collections you made are never touched.
+  Browse-only books (☁, such as Telegram files and PDFs) that are not downloaded are in the collections
+  too, as ☁ placeholders (v2.11): tap one to download and open it (it asks first, and a stopped download
+  continues). The book then takes the placeholder's place. Long-press a downloaded one and choose
+  **Remove download (keep ☁)** to delete the file; the placeholder comes back. Placeholders are tiny
+  files in `koreader/settings/librarysync-cloud/`, never in your Library folders. With *Files from
+  Telegram channels* off, those books sync as normal books instead.
 * **Remove books deleted on the server**: lists the books this plugin downloaded that the server no
   longer has in that place (removed from the server or from that folder, as of the last sync) and
   deletes them after you confirm. Files you added yourself are never touched.

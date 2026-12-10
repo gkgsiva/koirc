@@ -17,6 +17,8 @@ local M = {}
 
 M.DEFAULT_FORMATS = { pdf = true }
 M.FORMATS = { "pdf", "cbz", "epub", "kepub", "azw3", "mobi" }
+M.FORMAT_SET = {}
+for _, f in ipairs(M.FORMATS) do M.FORMAT_SET[f] = true end
 
 local function truthy(v) return v == true or v == "1" or v == "true" end
 

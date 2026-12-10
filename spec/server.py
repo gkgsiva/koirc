@@ -32,6 +32,12 @@ if TG9:
     FILES[10] = ("The_Martian_final (2).pdf", b"M" * 2200)
     ADDED += [10]
     FOLDERS[11][1].append(10)
+TGCOLL = "tgcoll" in MODES      # v2.11: a web-made collection mixing a normal book and Telegram books
+if TGCOLL:
+    FILES[11] = ("Telegram Novel.epub", b"T" * 1300)
+    FILES[12] = ("Channel_Scan.pdf", b"C" * 700)
+    ADDED += [11, 12]
+    FOLDERS[13] = ("Telegram picks", [2, 11, 12])
 ACQ = "http://opds-spec.org/acquisition"
 
 def feed(entries, extra=""):
@@ -63,7 +69,7 @@ def book(i):
         lib += f'<library:last_read>{prog[1]}</library:last_read>'
     return (f'<entry><title>{n}</title><summary type="text">About {n}</summary><updated>2026-11-0{i}T00:00:00Z</updated>{au}<id>urn:b{i}</id>{cat}{folders}{lib}{extra}<link rel="{ACQ}" href="/opds/files/{i}/{quote(n)}" '
             f'type="{"application/pdf" if n.endswith(".pdf") else "application/epub+zip"}"'
-            + (' library:source="telegram"' if i in (8, 10) else "")
+            + (' library:source="telegram"' if i in (8, 10, 11, 12) else "")
             # v2.9 (Library v1.58.0): the Telegram group and the file's own page count
             + (' library:group="mybooks" library:pages="12"' if i == 8 else "")
             + (' library:group="pdfgroup"' if i == 10 else "")
@@ -231,7 +237,7 @@ class H(BaseHTTPRequestHandler):
         elif p == "/opds/recent":
             body = feed([book(b) for b in ADDED[::-1] + [5, 3, 2, 1]])
         elif p == "/opds/folders":
-            body = feed([f'<entry><title>{n.replace("&", "&amp;")}</title><id>f{i}</id><content type="text">{"Series" if i == 10 else "Collection" if i == 12 else "List"} · {len(ids)} books</content><link rel="subsection" href="/opds/folders/{i}"/></entry>'
+            body = feed([f'<entry><title>{n.replace("&", "&amp;")}</title><id>f{i}</id><content type="text">{"Series" if i == 10 else "Collection" if i in (12, 13) else "List"} · {len(ids)} books</content><link rel="subsection" href="/opds/folders/{i}"/></entry>'
                          for i, (n, ids) in FOLDERS.items()])
         elif p.startswith("/opds/folders/"):
             i = int(p.rsplit("/", 1)[1]); ids = FOLDERS[i][1]

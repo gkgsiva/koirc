@@ -432,6 +432,99 @@ test("collections: shelves and series mirrored, only ours removed", function()
     eq(groups[1].books[1].title, "One", "series in order")
 end)
 
+test("v2.11 browse-only books in collections: ☁ placeholders, download in place, remove keeps ☁", function()
+    local coll = require("librarysync/collections")
+    local extras = require("librarysync/extras")
+    local port = 18768
+    start(port, "tgcoll")
+    local ok, err = pcall(function()
+        local c = cfg(port, "tgc")
+        c.catalog_path, c.plan_path, c.log_path = tmp .. "/tgc.cat", tmp .. "/tgc.plan", tmp .. "/tgc.log"
+        c.queue_path, c.ondemand_path, c.removed_path = tmp .. "/tgc.queue", tmp .. "/tgc.marks", tmp .. "/tgc.removed"
+        c.ondemand_formats = { pdf = true }
+        c.cloud_dir = tmp .. "/tgc-cloud"
+        sync.run(c)
+        local folder = c.base .. "/Telegram picks"
+        assert(readFile(folder .. "/Emma & Co.epub"), "the normal book is synced")
+        eq(readFile(folder .. "/Telegram Novel.epub"), nil, "Telegram book stays browse only")
+        eq(readFile(folder .. "/Channel_Scan.pdf"), nil, "Telegram PDF stays browse only")
+        -- KOReader's collections, with each entry's order (position)
+        local colls, next_order = {}, 0
+        local rc = {
+            exists = function(n) return colls[n] ~= nil end, ensure = function(n) colls[n] = colls[n] or {} end,
+            has = function(n, p) return colls[n] and colls[n][p] ~= nil end,
+            add = function(n, p) assert(readFile(p), "a collection entry needs its file: " .. p) next_order = next_order + 1 colls[n][p] = next_order end,
+            remove = function(n, p) colls[n][p] = nil end,
+            replace = function(n, from, to) assert(readFile(to), "replaced by a file that is there") colls[n][to] = colls[n][from] colls[n][from] = nil end,
+            isEmpty = function(n) return next(colls[n] or {}) == nil end, removeCollection = function(n) colls[n] = nil end,
+        }
+        local mp = tmp .. "/tgc.managed"
+        coll.mirror(c, "shelves", mp, rc)
+        local picks = colls["Telegram picks"]
+        assert(picks, "collection made")
+        local stubs, real = {}, nil
+        for p in pairs(picks) do
+            if coll.is_stub(c.cloud_dir, p) then stubs[#stubs + 1] = p else real = p end
+        end
+        table.sort(stubs)
+        eq(#stubs, 2, "both Telegram books are placeholders") eq(real, folder .. "/Emma & Co.epub")
+        local novel_stub, scan_stub
+        for _, p in ipairs(stubs) do
+            if p:find("Telegram Novel ☁.html", 1, true) then novel_stub = p end
+            if p:find("Channel Scan ☁.html", 1, true) then scan_stub = p end
+        end
+        assert(novel_stub, "placeholder named after the title: " .. table.concat(stubs, ", "))
+        assert(scan_stub, "tidy title, no extension: " .. table.concat(stubs, ", "))
+        local html = readFile(novel_stub)
+        assert(html:find("<title>Telegram Novel</title>", 1, true) and html:find("Jane Austen", 1, true), html)
+        local index = coll.stub_index(c.cloud_dir)
+        eq(index[novel_stub].key, "dl11") eq(index[novel_stub].folder, "Telegram picks")
+        eq(coll.mirror(c, "shelves", mp, rc), 0, "nothing changes the second time")
+        local pos = picks[novel_stub]
+
+        -- tap: downloaded (as the browser does), then the collection holds the file in its place
+        local cat = util.load_table(c.catalog_path)
+        local novel
+        for _, b in ipairs(cat.books) do if b.title == "Telegram Novel.epub" then novel = b end end
+        local p = sync.download_one(c, "Telegram picks", novel.files[1])
+        eq(p, folder .. "/Telegram Novel.epub") eq(#readFile(p), 1300)
+        eq(coll.mirror(c, "shelves", mp, rc), 1)
+        eq(picks[novel_stub], nil, "placeholder gone") eq(picks[p], pos, "file in the placeholder's place")
+        eq(readFile(novel_stub), nil, "unused placeholder deleted")
+        eq(sync.run(c).downloaded, 0, "a sync leaves the downloaded browse-only book alone")
+        eq(coll.mirror(c, "shelves", mp, rc), 0)
+
+        -- remove the download: the ☁ placeholder comes back, in the same place
+        extras.remove_books(c, { { key = "dl11", paths = { p }, size = 1300, file = novel.files[1], title = "Telegram Novel" } }, "manual")
+        eq(readFile(p), nil)
+        eq(coll.mirror(c, "shelves", mp, rc), 1)
+        eq(picks[p], nil) eq(picks[novel_stub], pos, "placeholder back in place")
+        assert(readFile(novel_stub), "placeholder written again")
+
+        -- Telegram files not browse only: they sync as normal books, no placeholders
+        local c2 = {} for k, v in pairs(c) do c2[k] = v end
+        c2.ondemand_telegram, c2._ondemand_marks = false, nil
+        sync.update_state(c, function(st) st.removed = {} end)  -- (removed by hand above: a sync would skip it)
+        sync.run(c2)
+        assert(readFile(folder .. "/Telegram Novel.epub"), "synced as a normal book")
+        coll.mirror(c2, "shelves", mp, rc)
+        for q in pairs(picks) do
+            if q:find("Telegram Novel", 1, true) then eq(q, folder .. "/Telegram Novel.epub") end
+        end
+        eq(picks[folder .. "/Telegram Novel.epub"], pos, "still in its place")
+        assert(picks[scan_stub], "the PDF stays browse only (PDF rule)")
+
+        -- mirroring off: our entries and every placeholder go
+        coll.mirror(c2, "off", mp, rc)
+        eq(colls["Telegram picks"], nil)
+        eq(readFile(scan_stub), nil, "placeholders deleted")
+        eq(next(coll.stub_index(c.cloud_dir)), nil)
+    end)
+    stop(port)
+    if not ok then error(err, 0) end
+end)
+
+
 os.execute("rm -rf '" .. tmp .. "'")
 
 -- KOReader's book data, in memory: path -> settings table (summary, annotations, ...)

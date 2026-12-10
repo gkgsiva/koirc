@@ -7,13 +7,21 @@ Only what this plugin added is ever taken out again: books you add to a mirrored
 yourself stay, and collections you made are never removed. `managed` (saved in
 settings/librarysync_collections.lua) remembers, per collection, the files the plugin put there.
 
+Browse-only books (Telegram files, PDFs, ...) that are not on the device get a placeholder:
+KOReader drops collection entries whose file is missing, so each one is a small stub file in
+cfg.cloud_dir (in the settings folder, so the Library's own folders and the file browser never
+show it), named "<title> ☁.html". main.lua opens a stub by downloading the real book (see
+LibrarySync:openCloud); the next mirror then puts the real file in the stub's place (same
+position), and removing the download puts the stub back. cfg.cloud_dir unset: no placeholders.
+
 The planning part (groups, desired, apply) has no KOReader dependencies and is tested in
 spec/run.lua; KOReader's ReadCollection is used through a small adapter:
     exists(name), ensure(name), has(name, path), add(name, path), remove(name, path),
-    isEmpty(name), removeCollection(name)
+    isEmpty(name), removeCollection(name), and optional replace(name, from, to)
 ]]
 
 local util = require("librarysync/util")
+local ondemand = require("librarysync/ondemand")
 
 local M = {}
 
@@ -85,9 +93,59 @@ function M.local_file(cfg, state, book, folder, exists)
     end
 end
 
+--- The browse-only file of a book that should show as a placeholder (☁), or nil.
+function M.cloud_file(cfg, book)
+    for _, f in ipairs(book.files or {}) do
+        if ondemand.is(cfg, f, book.folders) then return f end
+    end
+end
+
+local function stubTitle(cfg, book, file)
+    local t = book.title or file.name or ""
+    if cfg.tidy_titles ~= false then t = ondemand.tidy(t) or t
+    else
+        local base, ext = t:match("^(.+)%.([%w]+)$")
+        if base and ondemand.FORMAT_SET[ext:lower()] then t = base end
+    end
+    return t
+end
+
+--- Where a book's placeholder lives: cfg.cloud_dir/<key>/<title> ☁.html (a folder per key, so
+-- two books with the same title never share a stub).
+function M.stub_path(cfg, book, file)
+    local key = tostring(file.key or "x"):gsub("[^%w%-_]", "_")
+    return cfg.cloud_dir .. "/" .. key .. "/" .. util.safe_name(stubTitle(cfg, book, file), "Book") .. " ☁.html"
+end
+
+--- Is this path a placeholder? (any file under cloud_dir)
+function M.is_stub(cloud_dir, path)
+    return cloud_dir ~= nil and type(path) == "string" and path:sub(1, #cloud_dir + 1) == cloud_dir .. "/"
+end
+
+-- Where the book's file would be once downloaded (folder copy first, then each Library folder).
+local function realCandidates(cfg, book, file, folder)
+    local out, seen = {}, {}
+    local function add(dir)
+        local p = dir and (cfg.base .. "/" .. util.safe_name(dir, "Folder") .. "/" .. file.name) or (cfg.base .. "/" .. file.name)
+        if not seen[p] then seen[p] = true out[#out + 1] = p end
+    end
+    if folder then add(folder) end
+    for _, f in ipairs(book.folders or {}) do add(f) end
+    add(nil)
+    return out
+end
+
+local function joinAuthors(a)
+    if type(a) == "table" then return #a > 0 and table.concat(a, "\n") or nil end
+    return a
+end
+
 --- Collections that should exist: name -> array of paths (in order), and the order of names.
+-- Also returns stubs (placeholder path -> { key, folder, title, authors, series, number, name })
+-- and alts (path -> the other paths the same book had: its stub, or where its file would be),
+-- so a book that is downloaded or removed keeps its place in the collection.
 function M.desired(cfg, state, groups, exists)
-    local desired, names = {}, {}
+    local desired, names, stubs, alts = {}, {}, {}, {}
     for _, g in ipairs(groups) do
         local name = util.trim(tostring(g.name or ""))
         if name ~= "" then
@@ -101,6 +159,21 @@ function M.desired(cfg, state, groups, exists)
             for _, p in ipairs(paths) do seen[p] = true end
             for _, b in ipairs(g.books or {}) do
                 local p = M.local_file(cfg, state, b, g.folder, exists)
+                local cf = not p and cfg.cloud_dir and M.cloud_file(cfg, b)
+                if p and cfg.cloud_dir then
+                    -- its placeholder, if it had one (also when it is no longer browse only)
+                    local a = {}
+                    for _, f in ipairs(b.files or {}) do a[#a + 1] = M.stub_path(cfg, b, f) end
+                    alts[p] = a
+                elseif cf then
+                    p = M.stub_path(cfg, b, cf)
+                    alts[p] = realCandidates(cfg, b, cf, g.folder)
+                    stubs[p] = stubs[p] or {
+                        key = cf.key, folder = g.folder or (b.folders or {})[1], name = cf.name,
+                        title = stubTitle(cfg, b, cf), authors = joinAuthors(b.authors),
+                        series = b.series, number = b.number, size = cf.size,
+                    }
+                end
                 if p and not seen[p] then
                     seen[p] = true
                     paths[#paths + 1] = p
@@ -108,14 +181,15 @@ function M.desired(cfg, state, groups, exists)
             end
         end
     end
-    return desired, names
+    return desired, names, stubs, alts
 end
 
 --- Make the collections match desired. Collections with no book on the device are not made.
 -- Returns the new managed table, the set of changed names (nil when nothing changed), and
 -- per name { added = n, removed = n, created = bool, deleted = bool }.
-function M.apply(rc, desired, names, managed)
+function M.apply(rc, desired, names, managed, alts)
     managed = managed or {}
+    alts = alts or {}
     local new_managed, changed, details = {}, {}, {}
     local any = false
     local function note(name, field)
@@ -134,7 +208,12 @@ function M.apply(rc, desired, names, managed)
             if not rc.exists(name) then rc.ensure(name) note(name, "created") end
             for _, p in ipairs(paths) do
                 if not rc.has(name, p) then
-                    rc.add(name, p)
+                    -- the same book as a stub before (or as a file, now a stub): swap in place
+                    local from
+                    for _, a in ipairs(alts[p] or {}) do
+                        if a ~= p and old[a] and not wanted[a] and rc.has(name, a) then from = a break end
+                    end
+                    if from and rc.replace then rc.replace(name, from, p) else rc.add(name, p) end
                     note(name, "added")
                     mine[p] = true
                 elseif old[p] then
@@ -221,6 +300,18 @@ function M.adapter(RC)
             return c ~= nil and (c[p] ~= nil or c[real(p)] ~= nil)
         end,
         add = function(name, p) RC:addItem(real(p), name) end,
+        -- keep the entry's position (order): a placeholder becomes its downloaded file, or back
+        replace = function(name, from, to)
+            local c = RC.coll[name]
+            local k = c and (c[from] and from or (c[real(from)] and real(from)))
+            local item = k and c[k]
+            local lok, lfs = pcall(require, "libs/libkoreader-lfs")
+            local r = real(to)
+            local attr = lok and lfs.attributes(r) or nil
+            if not (item and attr) then RC:addItem(r, name) return end
+            c[k] = nil
+            c[r] = { file = r, text = (r:gsub(".*/", "")), order = item.order, attr = attr }
+        end,
         remove = function(name, p)
             local c = RC.coll[name]
             if not c then return end
@@ -233,21 +324,68 @@ function M.adapter(RC)
     }
 end
 
+local function esc(s)
+    return (tostring(s or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub('"', "&quot;"))
+end
+
+--- The placeholder's content: a tiny page with the book's title and author (the cover browser
+-- shows them), and a line saying how to get the book if it is ever opened as a page.
+function M.stub_html(info)
+    local au = info.authors and tostring(info.authors):gsub("\n", ", ") or ""
+    return table.concat({
+        '<!DOCTYPE html><html><head><meta charset="utf-8"/><title>', esc(info.title), "</title>",
+        au ~= "" and ('<meta name="author" content="' .. esc(au) .. '"/>') or "",
+        "</head><body><h1>", esc(info.title), "</h1>",
+        au ~= "" and ("<p>" .. esc(au) .. "</p>") or "",
+        "<p>☁ This book is in your Library but not on this device yet. Tap it in the collection ",
+        "(with the Library sync plugin on) to download it, or find it in Library ▸ browse.</p>",
+        "</body></html>" })
+end
+
+--- Write the placeholders that are missing, save the index (stub path -> info) and delete the
+-- placeholders no longer wanted.
+function M.write_stubs(cloud_dir, stubs)
+    local index_path = cloud_dir .. "/index.lua"
+    local old = util.load_table(index_path) or {}
+    util.mkdirs(cloud_dir)
+    for p, info in pairs(stubs) do
+        if not util.file_size(p) then
+            util.mkdirs((p:gsub("/[^/]*$", "")))
+            local f = io.open(p, "wb")
+            if f then f:write(M.stub_html(info)) f:close() end
+        end
+    end
+    for p in pairs(old) do
+        if not stubs[p] and M.is_stub(cloud_dir, p) then
+            os.remove(p)
+            os.remove((p:gsub("/[^/]*$", "")))  -- its folder, once empty
+        end
+    end
+    util.save_table(index_path, stubs)
+end
+
+--- The saved placeholder index (stub path -> info).
+function M.stub_index(cloud_dir)
+    return cloud_dir and util.load_cached(cloud_dir .. "/index.lua") or {}
+end
+
 --- Bring the KOReader collections up to date. mode: "off" removes the mirrored ones.
 -- Returns changed count, details, names; or nil, error.
 function M.mirror(cfg, mode, managed_path, rc_override)
     local RC = rc_override and true or M.readCollection()
     if not RC then return nil, "This KOReader version has no named collections. Update KOReader to use this." end
     local rc = rc_override or M.adapter(RC)
-    local desired, names = {}, {}
+    local desired, names, stubs, alts = {}, {}, {}, {}
     if mode ~= "off" then
         local cat = util.load_table(cfg.catalog_path)
         local state = util.load_table(cfg.state_path) or {}
         local exists = function(p) return (util.file_size(p) or 0) > 0 end
-        desired, names = M.desired(cfg, state, M.groups(cat, mode), exists)
+        desired, names, stubs, alts = M.desired(cfg, state, M.groups(cat, mode), exists)
     end
+    -- placeholders first: a collection entry needs its file to be there
+    if cfg.cloud_dir then M.write_stubs(cfg.cloud_dir, stubs) end
     local managed = util.load_table(managed_path) or {}
-    local new_managed, changed, details = M.apply(rc, desired, names, managed)
+    local new_managed, changed, details = M.apply(rc, desired, names, managed, alts)
     util.save_table(managed_path, new_managed)
     if not changed then return 0, {}, names end
     local n = 0
