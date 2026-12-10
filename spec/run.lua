@@ -1600,5 +1600,80 @@ test("v2.11.1: collections write nothing when nothing changed", function()
     assert(coll.same({ a = { 1, 2 } }, { a = { 1, 2 } }) and not coll.same({ a = 1 }, { a = 1, b = 2 }), "same()")
 end)
 
+test("v2.12: a full sync tells folders from /opds/all instead of reading each one", function()
+    local port = 18791
+    start(port)
+    local ok, err = pcall(function()
+        local c = cfg(port, "allfold")
+        c.catalog_path = tmp .. "/allfold.catalog"
+        local urls = {}
+        local http = require("librarysync/http")
+        c.transport = function(u, h, sink) urls[#urls + 1] = u return http.get(u, h, sink) end
+        local r = sync.run(c)
+        eq(r.downloaded, 3, "same books as before") eq(#r.failed, 1)
+        local reads, all_reads = {}, 0
+        for _, u in ipairs(urls) do
+            local n = u:match("/opds/folders/(%d+)")
+            if n then reads[n] = (reads[n] or 0) + 1 end
+            if u:find("/opds/all", 1, true) then all_reads = all_reads + 1 end
+        end
+        eq(reads["10"], nil, "a folder /opds/all fully covers is not read page by page")
+        -- the fake /opds/all leaves out Broken.epub, so "Reads" (3 books) does not add up: read it
+        eq(reads["11"], 2, "a folder that does not add up is read")
+        assert(all_reads >= 1, "the catalog read")
+        local cat = util.load_table(c.catalog_path)
+        assert(cat.complete and #cat.books >= 4, "catalog built from the same read")
+        -- a folder whose count does not match what /opds/all says is read itself
+        local all = { { page = c.server .. "/opds/all", entry = xml.parse([[<feed><entry><title>t</title><id>i</id>
+            <category term="Reads" label="Reads"/><link rel="http://opds-spec.org/acquisition" href="/opds/files/1/t.epub"/></entry></feed>]]).entries[1] } }
+        local e, f = sync.folder_from_all(c, { name = "Reads", count = 1 }, all)
+        eq(#e, 1) eq(#f, 1) eq(f[1].key, "dl1")
+        eq(sync.folder_from_all(c, { name = "Reads", count = 2 }, all), nil, "count differs")
+        eq(sync.folder_from_all(c, { name = "Reads" }, all), nil, "no count")
+        eq(sync.folder_from_all(c, { name = "Reads", count = 1 }, nil), nil, "no /opds/all")
+    end)
+    stop(port)
+    if not ok then error(err, 0) end
+end)
+
+test("v2.12: covers for ☁ placeholders: fetched once, set on the placeholder", function()
+    local coll = require("librarysync/collections")
+    local dir = tmp .. "/cloudcov"
+    local c = { base = tmp .. "/cloudcovlib", cloud_dir = dir, server = "http://lib", headers = {},
+                ondemand_formats = { pdf = true }, ondemand_telegram = true }
+    local cat = { folders = { { name = "Picks", kind = "collection" } }, books = {
+        { id = "1", title = "Scan", folders = { "Picks" }, cover = "http://lib/c/1.png",
+          files = { { key = "dl1", name = "Scan.pdf", ext = "pdf", folders = { "Picks" } } } },
+        { id = "2", title = "No cover", folders = { "Picks" },
+          files = { { key = "dl2", name = "Other.pdf", ext = "pdf", folders = { "Picks" } } } } } }
+    local asked = 0
+    c.transport = function(u, h, sink) asked = asked + 1 sink("PNG") sink(nil) return 200, {} end
+    eq(coll.fetch_covers(c, cat, {}, "shelves"), 1, "one cover fetched")
+    eq(readFile(dir .. "/covers/dl1.png"), "PNG")
+    eq(coll.fetch_covers(c, cat, {}, "shelves"), 0, "not again")
+    eq(asked, 1)
+    eq(coll.fetch_covers(c, cat, {}, "off"), 0, "mirroring off: none")
+    -- the placeholder gets it as its cover, once
+    local set = {}
+    local hooks = { cover = function(p, img) set[#set + 1] = { p, img } end }
+    c.cloud_covers = coll.cover_paths(dir)
+    local desired, names, stubs = coll.desired(c, {}, coll.groups(cat, "shelves"), function() return false end)
+    local n = 0
+    for p, info in pairs(stubs) do n = n + 1 if info.key == "dl1" then eq(info.cover, dir .. "/covers/dl1.png") end end
+    eq(n, 2, "two placeholders")
+    coll.write_stubs(dir, stubs, hooks)
+    eq(#set, 1, "cover set on the one with a cover")
+    coll.write_stubs(dir, stubs, hooks)
+    eq(#set, 1, "not again")
+    -- a removed placeholder takes its folder (and what KOReader kept there) with it
+    local purged = {}
+    local stub1 = set[1][1]
+    writeFile((stub1:gsub("%.html$", ".sdr")), "x")
+    for p in pairs(stubs) do if p == stub1 then stubs[p] = nil end end
+    coll.write_stubs(dir, stubs, { purge = function(p) purged[#purged + 1] = p end })
+    eq(purged[1], stub1) eq(readFile(stub1), nil)
+    eq(readFile(dir .. "/covers/dl1.png"), "PNG", "covers stay")
+end)
+
 print(string.format("\n%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

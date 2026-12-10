@@ -233,8 +233,11 @@ local function registerZenSource()
             if not path then return nil end
             local info = coll.stub_index(p:cloudDir())[path]
             if not info then return nil end
-            return { title = "☁ " .. tostring(info.title or ""), authors = info.authors, series = info.series,
-                     series_index = tonumber(info.number), has_meta = true, cover_fetched = true, has_cover = false }
+            local bi = { title = "☁ " .. tostring(info.title or ""), authors = info.authors, series = info.series,
+                         series_index = tonumber(info.number), has_meta = true }
+            -- no cover of its own: say so; with one (v2.12), ZenOS finds it the usual way
+            if not info.cover then bi.cover_fetched, bi.has_cover = true, false end
+            return bi
         end,
     })
 end

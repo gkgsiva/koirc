@@ -341,6 +341,28 @@ local ok, err = pcall(function()
     eq(require("librarysync/shared").pid, nil)
     p:onNetworkConnected() table.remove(scheduled)()
     eq(require("librarysync/shared").pid, nil, "not again within the hour")
+    -- v2.12: quick syncs on Wi-Fi, but a full one when the last full sync is a week old
+    do
+        local got
+        local rs = p.runSync
+        p.runSync = function(_s, c) got = c end
+        local cpath = p:config().catalog_path
+        local cat = dofile(cpath)
+        assert(cat.full_at, "a full sync notes its time")
+        p:set("auto_last", 0)
+        p:autoCheck(true)
+        eq(got.quick, true, "full sync this week: quick")
+        local saved = cat.full_at
+        cat.full_at = os.time() - 8 * 86400
+        require("librarysync/util").save_table(cpath, cat)
+        p:set("auto_last", 0) got = nil
+        p:autoCheck(true)
+        eq(got.quick, nil, "a week old: full")
+        cat.full_at = saved
+        require("librarysync/util").save_table(cpath, cat)
+        p.runSync = rs
+        p:set("auto_last", os.time())
+    end
     p:set("auto_sync", "daily") p:set("auto_last", 0)
     p:autoCheck(false)
     eq(require("librarysync/shared").pid, nil, "daily: last sync is recent")
@@ -741,7 +763,7 @@ local ok, err = pcall(function()
     assert(last("InfoMessage").text:find(dpath, 1, true), last("InfoMessage").text)
     local rep = io.open(dpath, "rb"):read("*a")
     assert(rep:find("== State ==", 1, true) and rep:find("progress conflicts:", 1, true), rep)
-    assert(rep:find("Plugin version: 2.11", 1, true) and rep:find("last crash line", 1, true)
+    assert(rep:find("Plugin version: 2.12", 1, true) and rep:find("last crash line", 1, true)
         and rep:find("health: GET", 1, true), rep)
     assert(not rep:find("sekrit") and not rep:find('"pw"', 1, true) and rep:find("password = (set, hidden)", 1, true), rep)
 
@@ -867,6 +889,10 @@ local ok, err = pcall(function()
     assert(ask.text:find("not a trusted Wi-Fi network", 1, true), ask.text)
     eq(#opened, n0, "nothing before the answer")
     ask.ok_callback()
+    -- v2.12: it downloads in the background; it opens when the download process is done
+    assert(last("InfoMessage").text:find("in the background", 1, true), last("InfoMessage").text)
+    done = true
+    table.remove(scheduled)()
     eq(#opened, n0 + 1)
     assert(opened[#opened]:find("The_Martian_final", 1, true), opened[#opened])
     local cache = util.load_table(tmp .. "/librarysync_ondemand_cache.lua")
@@ -956,6 +982,7 @@ local ok, err = pcall(function()
     local dq = last("ConfirmBox")
     assert(dq.text:find("Download “Telegram Novel.epub”?", 1, true), dq.text)
     dq.ok_callback()
+    table.remove(scheduled)()  -- v2.12: the download process is done
     local real = tmp .. "/Library211/Telegram picks/Telegram Novel.epub"
     eq(opened[#opened], real, "the downloaded book opens: " .. tostring(last("InfoMessage") and last("InfoMessage").text) .. " / " .. tostring(last("ConfirmBox") and last("ConfirmBox").text))
     -- v2.11.1: the collection is updated a moment after the book opened, not before
@@ -973,6 +1000,19 @@ local ok, err = pcall(function()
     assert(picks[stub] and not picks[real], "placeholder back in the collection")
     local srow = FM.rows.librarysync_cloud(stub, true)
     assert(srow and srow[1].text:find("Download", 1, true), "placeholder long-press offers Download")
+    -- v2.12: a tap while it downloads says how far it got, and Stop asks the download to stop
+    do
+        local SH = require("librarysync/shared")
+        SH.dl = { key = "dl11", name = "Telegram Novel.epub", size = 1300 }
+        require("apps/reader/readerui"):showReader(stub)
+        local rb = last("ConfirmBox")
+        assert(rb.text:find("Downloading “Telegram Novel.epub”", 1, true), rb.text)
+        rb.cancel_callback()
+        local stopf = io.open(tmp .. "/librarysync_dl_stop")
+        assert(stopf, "stop asked") stopf:close()
+        os.remove(tmp .. "/librarysync_dl_stop")
+        SH.dl = nil
+    end
     -- v2.11.1 safety net: a placeholder that opened as a page anyway is closed and asked about
     do
         local closed = 0

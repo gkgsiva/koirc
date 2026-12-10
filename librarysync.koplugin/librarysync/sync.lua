@@ -135,6 +135,29 @@ function M.folder_count(content)
     return tonumber(tostring(content or ""):match("·%s*(%d+)"))
 end
 
+local read_all  -- below
+
+--- The books of a Library folder found in /opds/all (each book entry names its folders as
+-- categories, and its series), or nil when the count differs from the folder's own count
+-- ("List · 5 books"): then the folder is read itself.
+function M.folder_from_all(cfg, folder, all)
+    if not (all and folder.count) then return nil end
+    local entries, files = {}, {}
+    local pref = M.format_pref(cfg, folder.name)
+    for _, it in ipairs(all) do
+        local e = it.entry
+        local inside = false
+        for _, n in ipairs(xml.folders(e)) do if n == folder.name then inside = true break end end
+        if not inside and folder.kind == "series" then inside = (xml.series(e)) == folder.name end
+        if inside then
+            entries[#entries + 1] = it
+            for _, file in ipairs(M.pick_format(M.book_files(cfg, it.page, e), pref)) do files[#files + 1] = file end
+        end
+    end
+    if #entries ~= folder.count then return nil end
+    return entries, files
+end
+
 function M.crawl(cfg, progress)
     if cfg.only then
         -- one folder (the browser's "Download everything in this folder"): no need to walk the root
@@ -153,14 +176,30 @@ function M.crawl(cfg, progress)
     end
     local ff, ferr = fetch_feed(cfg, folders_url)
     if not ff then return nil, ferr end
+    -- Full sync (v2.12): the whole catalog (/opds/all) is read once, first. A folder whose books
+    -- can all be told from it (same count) is not read page by page as well; build_catalog
+    -- uses the same list. An older Library without /opds/all: every folder is read.
+    local all
+    if cfg.catalog_path and not cfg.read_every_folder then
+        local aerr
+        all, aerr = read_all(cfg, cfg.server .. "/opds/all", progress, "Reading the catalog")
+        if aerr == "cancelled" then return nil, aerr end
+        cfg.all_entries = all or false
+    end
     local out = {}
     for _, e in ipairs(ff.entries) do
         local l = xml.link(e, "subsection")
         if l then
             local folder = { name = e.title, files = {}, url = util.resolve(folders_url, l.href),
                              kind = M.folder_kind(e.content), count = M.folder_count(e.content) }
+            local entries, files = nil, nil
+            if not (cfg.skip_folders and cfg.skip_folders[e.title]) then
+                entries, files = M.folder_from_all(cfg, folder, all)
+            end
             if cfg.skip_folders and cfg.skip_folders[e.title] then
                 folder.skipped = true  -- listed (the browser shows it), not read or downloaded
+            elseif entries then
+                folder.entries, folder.files, folder.from_all = entries, files, true
             else
                 local rerr
                 folder, rerr = read_folder(cfg, folder, progress)
@@ -190,7 +229,7 @@ function M.entry_book(cfg, page, e)
 end
 
 --- Read every page of a book feed: list of parsed entries, or nil, err.
-local function read_all(cfg, url, progress, label)
+function read_all(cfg, url, progress, label)
     local out, page, seen = {}, url, {}
     while page and not seen[page] do
         seen[page] = true
@@ -209,7 +248,8 @@ end
 -- Returns { synced_at, books = { {id, title, authors, updated, series, number, folders, files} },
 --           reading = { [id] = true }, folders = { {name, url} } }.
 function M.build_catalog(cfg, folders, progress)
-    local cat = { synced_at = os.time(), books = {}, reading = {}, folders = {} }
+    -- full_at: the last full sync (a weekly one follows the quick ones, see main.lua autoCheck)
+    local cat = { synced_at = os.time(), full_at = os.time(), books = {}, reading = {}, folders = {} }
     for _, f in ipairs(folders) do cat.folders[#cat.folders + 1] = { name = f.name, url = f.url, kind = f.kind, count = f.count } end
     local summaries = {}
     local function add(list)
@@ -225,7 +265,9 @@ function M.build_catalog(cfg, folders, progress)
             end
         end
     end
-    local all = read_all(cfg, cfg.server .. "/opds/all", progress, "Reading the catalog")
+    -- read by the crawl already (false: this Library has no /opds/all)
+    local all = cfg.all_entries
+    if all == nil then all = read_all(cfg, cfg.server .. "/opds/all", progress, "Reading the catalog") end
     if all then
         add(all)
         cat.complete = true  -- every book on the server (cleanup relies on it)
@@ -1454,6 +1496,13 @@ function M.run(cfg)
         local okm, paths = pcall(extras.refresh_meta, cfg, cat, state, progress, cfg.meta_force)
         res.meta_paths = okm and paths or nil
         if not okm then res.meta_error = tostring(paths) end
+    end
+    -- covers for the ☁ placeholders in the mirrored collections (v2.12)
+    if cfg.refresh_meta and cfg.cloud_dir and cfg.collections_mode and cfg.collections_mode ~= "off"
+       and cat and not cfg.only and not res.cancelled then
+        local okc, n = pcall(require("librarysync/collections").fetch_covers, cfg, cat,
+            util.load_table(cfg.state_path or "") or state, cfg.collections_mode, progress)
+        res.cloud_covers = okc and n or nil
     end
     return finish()
 end

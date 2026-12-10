@@ -1,5 +1,24 @@
 # Changelog
 
+## v2.12 (2026-12-10)
+
+* **Downloads you tap run in the background.** Tapping a ☁ book (in the Library list or in a
+  collection), or *Download now*, no longer holds the screen until the book is here. You can keep
+  browsing or reading; the book shows ⬇ while it downloads and opens when it arrives. If you are reading
+  another book by then, it asks first. Tap it again to see how far it got, or to stop it (what arrived
+  is kept, and the next tap continues from there). A second book tapped meanwhile waits its turn.
+* **Faster full syncs.** A full sync used to read every Library folder page by page and then the whole
+  catalog again. Now it reads the catalog first and works out each folder's books from it. A folder is
+  read on its own only when its book count doesn't match what the catalog says. When the Library tags
+  every book with all of its folders, no folder needs reading at all.
+* **Weekly full sync with *Sync automatically: when Wi-Fi connects*.** Quick syncs don't see books
+  removed from the Library, or moved between folders without any folder's count changing. Now a full
+  sync runs instead when the last one is a week old.
+* **Covers on ☁ placeholders.** Syncs fetch the Library cover of each browse-only book in a mirrored
+  collection (once per cover, at most 60 per sync, only with *Keep covers and book info up to date* on),
+  and the placeholder shows it in KOReader's and ZenOS's collections. A removed placeholder no longer
+  leaves its folder behind.
+
 ## v2.11.1 (2026-12-10)
 
 * Safer ☁ placeholders: if a placeholder ever opens as a page (a way of opening books the plugin does

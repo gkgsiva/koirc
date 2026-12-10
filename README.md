@@ -80,7 +80,7 @@ synced `Library` folder is also available offline.
   collection, list or folder made in the web app (or one whose book count changed) is read and its books
   come along, and it shows up in KOReader's collections (v2.10.1). A full sync now and then still catches
   books swapped between folders without a count change, or removed from the server.
-* **Sync automatically**: *off*, *when Wi-Fi connects* (a quick sync, at most once an hour) or *once a
+* **Sync automatically**: *off*, *when Wi-Fi connects* (a quick sync, at most once an hour, and a full sync once a week) or *once a
   day* (a full sync when Wi-Fi is on and the last sync is a day old). It runs in the background, only
   shows a short note when books arrive, and never turns Wi-Fi on by itself.
 * **Storage**: the settings show how much the Library takes and what is free. **Keep free at least**
@@ -97,7 +97,9 @@ synced `Library` folder is also available offline.
 * **Browse only: download when opened** (v2.8): some books are listed in the Library but never
   downloaded by a sync (normal, quick, background, Wi-Fi retry, preview). They show **just their name
   and ☁**. Tap one and it asks **Download?** (with the size and page count); only a yes fetches that file,
-  then it opens. Tap a downloaded one for **Open** or **Remove from this device**: removing frees the
+  then it opens. Since v2.12 the download runs in the background (⬇ in the list): keep browsing or
+  reading, and it opens when it is here (or asks first, when you are reading another book). Tap it again
+  to see how far it got or to stop it; one more tapped meanwhile waits its turn. Tap a downloaded one for **Open** or **Remove from this device**: removing frees the
   space and it goes back to just its name in the list, still browse only, with your reading data (v2.10).
   Browse only are: **PDF files** (by default; tick other formats under *Settings ▸ Browse only*),
   **files the Library got from Telegram** channels or groups (needs Library v1.56.1, which names a

@@ -20,6 +20,7 @@ spec/run.lua; KOReader's ReadCollection is used through a small adapter:
     isEmpty(name), removeCollection(name), and optional replace(name, from, to)
 ]]
 
+local ltn12 = require("ltn12")
 local util = require("librarysync/util")
 local ondemand = require("librarysync/ondemand")
 
@@ -172,6 +173,7 @@ function M.desired(cfg, state, groups, exists)
                         key = cf.key, folder = g.folder or (b.folders or {})[1], name = cf.name,
                         title = stubTitle(cfg, b, cf), authors = joinAuthors(b.authors),
                         series = b.series, number = b.number, size = cf.size,
+                        cover = cfg.cloud_covers and cfg.cloud_covers[cf.key] or nil,
                     }
                 end
                 if p and not seen[p] then
@@ -351,27 +353,117 @@ local function same(a, b)
 end
 M.same = same
 
+local function shq(p) return "'" .. p:gsub("'", "'\\''") .. "'" end
+
 --- Write the placeholders that are missing, save the index (stub path -> info) and delete the
 -- placeholders no longer wanted. Nothing is written when nothing changed.
-function M.write_stubs(cloud_dir, stubs)
+-- hooks (KOReader only, optional): cover(stub, image) sets a placeholder's cover (when it is new
+-- or its cover changed), purge(stub) drops what KOReader keeps about a removed one.
+function M.write_stubs(cloud_dir, stubs, hooks)
+    hooks = hooks or {}
     local index_path = cloud_dir .. "/index.lua"
     local old = util.load_cached(index_path) or {}
     if next(stubs) == nil and next(old) == nil then return end
     util.mkdirs(cloud_dir)
     for p, info in pairs(stubs) do
-        if not util.file_size(p) then
+        local new = not util.file_size(p)
+        if new then
             util.mkdirs((p:gsub("/[^/]*$", "")))
             local f = io.open(p, "wb")
             if f then f:write(M.stub_html(info)) f:close() end
         end
+        if info.cover and hooks.cover and (new or (old[p] or {}).cover ~= info.cover) and util.file_size(info.cover) then
+            pcall(hooks.cover, p, info.cover)
+        end
     end
     for p in pairs(old) do
         if not stubs[p] and M.is_stub(cloud_dir, p) then
+            if hooks.purge then pcall(hooks.purge, p) end
             os.remove(p)
-            os.remove((p:gsub("/[^/]*$", "")))  -- its folder, once empty
+            -- its folder (cloud_dir/<key>), with anything KOReader kept next to it
+            local dir = p:gsub("/[^/]*$", "")
+            if M.is_stub(cloud_dir, dir) and dir ~= cloud_dir .. "/covers" then os.execute("rm -rf " .. shq(dir)) end
         end
     end
     if not same(old, stubs) then util.save_table(index_path, stubs) end
+end
+
+--- Covers for the ☁ placeholders (run by the sync, which may use the network): downloads the
+-- Library cover of each browse-only book in a mirrored collection that is not on the device
+-- into cfg.cloud_dir/covers/<key>.<ext>, at most max per call. covers/index.lua remembers
+-- key -> { url, path } (path nil when the download failed: not tried again until the cover
+-- changes). Returns the number fetched.
+function M.fetch_covers(cfg, cat, state, mode, progress, max)
+    if not (cfg.cloud_dir and cat and cat.books and mode and mode ~= "off" and cfg.transport) then return 0 end
+    local dir = cfg.cloud_dir .. "/covers"
+    local idx_path = dir .. "/index.lua"
+    local idx = util.load_table(idx_path) or {}
+    local exists = function(p) return (util.file_size(p) or 0) > 0 end
+    local n, changed, seen = 0, false, {}
+    for _, g in ipairs(M.groups(cat, mode)) do
+        for _, b in ipairs(g.books or {}) do
+            local f = not seen[b] and b.cover and b.cover ~= "" and M.cloud_file(cfg, b)
+            seen[b] = true
+            local have = f and idx[f.key]
+            if f and not (have and have.url == b.cover and (not have.path or exists(have.path)))
+               and not M.local_file(cfg, state or {}, b, nil, exists) then
+                if n >= (max or 60) then break end
+                if progress and progress("Getting covers for ☁ books") == false then break end
+                n = n + 1
+                util.mkdirs(dir)
+                local ext = (b.cover:gsub("[?#].*$", ""):match("%.(%a+)$") or "jpg"):lower()
+                if ext ~= "png" and ext ~= "jpeg" and ext ~= "webp" and ext ~= "gif" then ext = "jpg" end
+                local path = dir .. "/" .. tostring(f.key):gsub("[^%w%-_]", "_") .. "." .. ext
+                local fh = io.open(path .. ".part", "wb")
+                local ok = false
+                if fh then
+                    local same = util.origin(b.cover) == util.origin(cfg.server or "")
+                    local okc, code = pcall(cfg.transport, b.cover,
+                        same and cfg.headers or { ["User-Agent"] = "KOReader-LibrarySync" }, ltn12.sink.file(fh))
+                    ok = okc and code == 200 and (util.file_size(path .. ".part") or 0) > 0
+                end
+                if ok then
+                    os.remove(path)
+                    ok = os.rename(path .. ".part", path) and true or false
+                else
+                    os.remove(path .. ".part")
+                end
+                idx[f.key] = { url = b.cover, path = ok and path or nil }
+                changed = true
+            end
+        end
+    end
+    if changed then util.save_table(idx_path, idx) end
+    return n
+end
+
+--- key -> cover image path, for the placeholders (from fetch_covers' index).
+function M.cover_paths(cloud_dir)
+    local out = {}
+    for k, v in pairs(cloud_dir and util.load_cached(cloud_dir .. "/covers/index.lua") or {}) do
+        if type(v) == "table" and v.path and util.file_size(v.path) then out[k] = v.path end
+    end
+    return out
+end
+
+-- KOReader's side of write_stubs: the placeholder's custom cover, and cleaning up after one.
+local function koreaderHooks()
+    local okd, DocSettings = pcall(require, "docsettings")
+    if not (okd and type(DocSettings) == "table") then return nil end
+    local function forget(p)
+        local okb, BIM = pcall(require, "bookinfomanager")
+        if okb and type(BIM) == "table" and BIM.deleteBookInfo then pcall(BIM.deleteBookInfo, BIM, p) end
+    end
+    return {
+        cover = DocSettings.flushCustomCover and function(p, image)
+            DocSettings:flushCustomCover(p, image)
+            forget(p)  -- the cover browser looks at it again
+        end or nil,
+        purge = function(p)
+            pcall(function() DocSettings:open(p):purge() end)
+            forget(p)
+        end,
+    }
 end
 
 --- The saved placeholder index (stub path -> info).
@@ -397,10 +489,11 @@ function M.mirror(cfg, mode, managed_path, rc_override)
             if e == nil then e = (util.file_size(p) or 0) > 0 seen[p] = e end
             return e
         end
+        if cfg.cloud_dir then cfg.cloud_covers = M.cover_paths(cfg.cloud_dir) end
         desired, names, stubs, alts = M.desired(cfg, state, M.groups(cat, mode), exists)
     end
     -- placeholders first: a collection entry needs its file to be there
-    if cfg.cloud_dir then M.write_stubs(cfg.cloud_dir, stubs) end
+    if cfg.cloud_dir then M.write_stubs(cfg.cloud_dir, stubs, not rc_override and koreaderHooks() or nil) end
     local managed = util.load_table(managed_path) or {}
     local new_managed, changed, details = M.apply(rc, desired, names, managed, alts)
     if not same(managed, new_managed) then util.save_table(managed_path, new_managed) end
