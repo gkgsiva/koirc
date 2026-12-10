@@ -224,10 +224,32 @@ local function extras(port)
         local headers = { Authorization = "Bearer tok" }
         require("socket.http").request{ url = c.server .. "/test/add", headers = headers }
         r = sync.run(c)
-        eq(r.new_books, 1) eq(r.downloaded, 1)
+        -- Reads changed (a book more), so it is read again: its books an earlier sync skipped come too
+        eq(r.new_books, 1) eq(r.downloaded, 3)
         eq(#readFile(c.base .. "/Reads/New.epub"), 1500, "new book downloaded into its folder")
         cat = util.load_table(c.catalog_path)
-        eq(#cat.books, 5, "catalog merged") eq(cat.newest, "2026-11-06T00:00:00Z")
+        eq(#cat.books, 6, "catalog merged (with Broken, seen when Reads was read again)") eq(cat.newest, "2026-11-06T00:00:00Z")
+        eq(#cat.folders, 2) eq(cat.folders[2].count, 4, "folder counts kept")
+
+        -- quick sync sees a collection made on the server from books that are not new
+        require("socket.http").request{ url = c.server .. "/test/collect", headers = headers }
+        r = sync.run(c)
+        assert(r.quick) eq(r.new_books, 0)
+        eq(#readFile(c.base .. "/Favourites/Emma & Co.epub"), 3000, "collection books downloaded")
+        cat = util.load_table(c.catalog_path)
+        eq(#cat.folders, 3) eq(cat.folders[3].name, "Favourites") eq(cat.folders[3].kind, "collection")
+        local coll = require("librarysync/collections")
+        local names = {}
+        for _, g in ipairs(coll.groups(cat, "shelves")) do names[g.name] = #g.books end
+        eq(names.Favourites, 2, "collection mirrored after a quick sync")
+        -- ... and sees it go
+        require("socket.http").request{ url = c.server .. "/test/uncollect", headers = headers }
+        r = sync.run(c)
+        cat = util.load_table(c.catalog_path)
+        eq(#cat.folders, 2)
+        for _, b in ipairs(cat.books) do
+            for _, f in ipairs(b.folders) do assert(f ~= "Favourites", "collection gone from books") end
+        end
         c.quick = nil
 
         -- storage guard: pauses before downloading, keeps state sane

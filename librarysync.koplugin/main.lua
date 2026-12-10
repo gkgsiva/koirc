@@ -19,7 +19,7 @@ local dlog = require("librarysync/debuglog")
 local progressmod = require("librarysync/progress")
 local conflicts = require("librarysync/conflicts")
 
-local VERSION = "2.10"
+local VERSION = "2.10.1"
 
 -- The running background sync. Module-level, so it survives the switch between the file
 -- browser's and the reader's plugin instances.
@@ -1130,7 +1130,7 @@ function LibrarySync:addToMainMenu(menu_items)
               help_text = _("Runs right away, whatever the battery and charger rules say (they only hold automatic syncs)."),
               callback = function() self:syncNow() end },
             { text = _("Quick sync (only new books)"),
-              help_text = _("Only asks for the books added since the last sync. Run a full sync now and then to catch books moved between folders or removed."),
+              help_text = _("Only asks for the books added since the last sync, and reads again any collection, list or folder that is new or changed on the server. Run a full sync now and then to catch books removed from the server."),
               callback = function()
                   local cfg = self:checkReady()
                   if cfg then cfg.quick = true self:runSync(cfg) end

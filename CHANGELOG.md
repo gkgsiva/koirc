@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.10.1 (2026-12-10)
+
+* Fixed: a **collection made in the Library web app did not show up** in KOReader's collections until a
+  full sync. Quick syncs (and *Sync automatically: when Wi-Fi connects*) only asked for new books, and the
+  books in a new collection are usually not new. Now every quick sync also reads the folder list (one
+  small request): a collection, list or folder that is new, or whose book count changed, is read again, its
+  books are downloaded, and the KOReader collection is made or updated. Collections deleted in the web app
+  are taken out of the catalog too.
+
 ## v2.10 (2026-12-07)
 
 Browse-only (☁) books, such as Telegram PDFs, now work in a simpler way:

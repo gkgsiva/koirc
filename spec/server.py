@@ -145,6 +145,12 @@ class H(BaseHTTPRequestHandler):
         if p == "/test/add":
             ADDED.append(6); FOLDERS[11][1].append(6)
             self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers(); return
+        if p == "/test/collect":  # a collection made in the web app from books already there
+            FOLDERS[12] = ("Favourites", [1, 2])
+            self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers(); return
+        if p == "/test/uncollect":
+            FOLDERS.pop(12, None)
+            self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers(); return
         if p.startswith("/api/downloads/") and p.endswith("/position"):
             i = int(p.split("/")[3])
             body = POS_JSON.get(i, '{}').encode()
@@ -225,7 +231,7 @@ class H(BaseHTTPRequestHandler):
         elif p == "/opds/recent":
             body = feed([book(b) for b in ADDED[::-1] + [5, 3, 2, 1]])
         elif p == "/opds/folders":
-            body = feed([f'<entry><title>{n.replace("&", "&amp;")}</title><id>f{i}</id><content type="text">{"Series" if i == 10 else "List"} · {len(ids)} books</content><link rel="subsection" href="/opds/folders/{i}"/></entry>'
+            body = feed([f'<entry><title>{n.replace("&", "&amp;")}</title><id>f{i}</id><content type="text">{"Series" if i == 10 else "Collection" if i == 12 else "List"} · {len(ids)} books</content><link rel="subsection" href="/opds/folders/{i}"/></entry>'
                          for i, (n, ids) in FOLDERS.items()])
         elif p.startswith("/opds/folders/"):
             i = int(p.rsplit("/", 1)[1]); ids = FOLDERS[i][1]
