@@ -763,7 +763,7 @@ local ok, err = pcall(function()
     assert(last("InfoMessage").text:find(dpath, 1, true), last("InfoMessage").text)
     local rep = io.open(dpath, "rb"):read("*a")
     assert(rep:find("== State ==", 1, true) and rep:find("progress conflicts:", 1, true), rep)
-    assert(rep:find("Plugin version: 2.11", 1, true) and rep:find("last crash line", 1, true)
+    assert(rep:find("Plugin version: 2.12", 1, true) and rep:find("last crash line", 1, true)
         and rep:find("health: GET", 1, true), rep)
     assert(not rep:find("sekrit") and not rep:find('"pw"', 1, true) and rep:find("password = (set, hidden)", 1, true), rep)
 
