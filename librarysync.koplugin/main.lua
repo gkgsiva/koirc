@@ -19,7 +19,7 @@ local dlog = require("librarysync/debuglog")
 local progressmod = require("librarysync/progress")
 local conflicts = require("librarysync/conflicts")
 
-local VERSION = "2.11.1"
+local VERSION = "2.12"
 
 -- The running background sync. Module-level, so it survives the switch between the file
 -- browser's and the reader's plugin instances.
@@ -148,7 +148,11 @@ function LibrarySync:autoCheck(wifi_event)
     local cfg = self:config()
     if mode == "wifi" then
         if not wifi_event then return end
-        cfg.quick = true
+        -- a quick sync, but a full one once a week: quick syncs do not see books removed from
+        -- the server, or moved between folders when no folder's count changed (v2.12)
+        local cat = util.load_cached(cfg.catalog_path)
+        local full_due = not (cat and cat.full_at) or now - cat.full_at >= 7 * 86400
+        if not full_due then cfg.quick = true end
     else
         local st = util.load_cached(self.state_path)
         if st and st.last_sync and now - st.last_sync < 86400 then
@@ -1039,6 +1043,8 @@ function LibrarySync:config()
         ondemand_formats = self:get("ondemand_formats", { pdf = true }),
         ondemand_telegram = self:get("ondemand_telegram", true),
         cloud_dir = self:cloudDir(),
+        -- the sync fetches covers for the ☁ placeholders of mirrored collections (v2.12)
+        collections_mode = self:get("collections", "off"),
         tidy_titles = self:get("tidy_titles", true),
         ondemand_cache_path = self:dataPath("ondemand_cache"),
         ondemand_keep = self:get("ondemand_keep", 0),
@@ -1143,7 +1149,7 @@ function LibrarySync:addToMainMenu(menu_items)
               end },
             { text_func = function() return T(_("Sync automatically: %1"), AUTO_LABELS[self:get("auto_sync", "off")] or _("off")) end,
               keep_menu_open = true,
-              help_text = _("When Wi-Fi connects: a quick sync each time (at most once an hour). Once a day: a full sync when Wi-Fi is on and the last one is a day old. Wi-Fi is never turned on for it."),
+              help_text = _("When Wi-Fi connects: a quick sync each time (at most once an hour), and a full sync once a week. Once a day: a full sync when Wi-Fi is on and the last one is a day old. Wi-Fi is never turned on for it."),
               callback = function(tm)
                   self:set("auto_sync", AUTO_NEXT[self:get("auto_sync", "off")] or "off")
                   if tm and tm.updateItems then tm:updateItems() end

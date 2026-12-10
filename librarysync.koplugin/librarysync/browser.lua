@@ -16,6 +16,7 @@ local sync = require("librarysync/sync")
 local util = require("librarysync/util")
 local httpmod = require("librarysync/http")
 local shared = require("librarysync/shared")
+local bg = require("librarysync/bgdownload")
 local more = require("librarysync/more")
 local ondemand = require("librarysync/ondemand")
 
@@ -168,6 +169,9 @@ function Browser:markItem(cfg, item, state, queue, ctx)
         cloudText = "☁ " .. (part > 0 and item.file.size
             and string.format("◐%d%% ", math.floor(part * 100 / item.file.size)) or "")
     end
+    -- downloading in the background now (v2.12), or waiting its turn
+    local cur = not have and bg.current(shared)
+    if cur and (cur.key == item.file.key or bg.queued(shared, item.file.key)) then cloudText = "⬇ " end
     item.mandatory = (pinned and "📌" or "") .. (have and "✓ " or queued and "⏳ " or "")
         .. cloudText
         .. (left and (left .. " ") or "") .. (item.multi and item.file.ext or "")
@@ -910,6 +914,11 @@ end
 -- count and any size/battery note), and only on Download is it fetched (then opened).
 function Browser:askDownload(item, dir, size, pages, part)
     local file = item.file
+    local cur = bg.current(shared)
+    if cur and (cur.key == file.key or bg.queued(shared, file.key)) then
+        self:downloadRunning(file)  -- on its way already
+        return
+    end
     local what = size ~= "" and (pages and (size .. ", " .. T(_("%1 pages"), pages)) or size)
         or (pages and T(_("%1 pages"), pages) or "")
     local text
@@ -974,9 +983,16 @@ end
 -- asked: the size/battery question was answered already. A browse-only book makes room first
 -- (oldest cached browse-only books go first), is noted in the download cache, and a download
 -- that stops part way offers to continue from where it stopped.
+-- v2.12: the download runs in the background (librarysync/bgdownload) where KOReader can start
+-- one, so you can keep browsing or reading; on the main screen ("tap to stop") otherwise.
 function Browser:downloadNow(item, dir, open_after, asked)
     local file = item.file
     if not self.plugin:checkReady() then return end
+    -- already on its way: how far it got, and a way to stop it
+    if bg.current(shared) and (bg.current(shared).key == file.key or bg.queued(shared, file.key)) then
+        self:downloadRunning(file)
+        return
+    end
     local dest = self:destOf(self.plugin:config(), item)
     if open_after and not asked and self.plugin.downloadWarnings then
         local left = file.size and math.max(0, file.size - ondemand.partial(dest, file)) or nil
@@ -990,18 +1006,90 @@ function Browser:downloadNow(item, dir, open_after, asked)
             return
         end
     end
-    NetworkMgr:runWhenOnline(function()
-        Trapper:wrap(function()
-            local cfg = self:cfg()
+    local plugin = self.plugin
+    -- what to do once it is here (or not): the same for both ways of downloading
+    local function finished(cfg, p, err)
+        if p then
+            if self:queue()[file.key] then sync.queue_remove(plugin:config(), file.key) end
             if open_after then
-                local okr, fits, _names, why = pcall(ondemand.make_room, cfg, self:catalog(), self:loadState(), file.size, file.key)
-                if okr and fits == false then
-                    UIManager:show(InfoMessage:new{ text = T(_("Cannot download “%1”: %2.\n\nRemove some books, or change Keep free at least or the Storage budget."), file.name, tostring(why)) })
-                    return
-                end
+                ondemand.note_fetched(cfg, file.key)
+                -- the cache cap and finished books, now that one more is here (not this one)
+                pcall(ondemand.tidy_up, cfg, self:catalog(), self:loadState(), { [file.key] = true })
             end
+            local b = shared.browser
+            if b and b.menu then b:refresh() end
+            local function open()
+                if shared.browser then shared.browser:close() end
+                self:close()
+                plugin:openFile(p)
+                -- a ☁ placeholder in a collection becomes this file (same place), once the
+                -- book is open
+                if plugin.cloudChangedSoon then pcall(plugin.cloudChangedSoon, plugin)
+                elseif plugin.cloudChanged then pcall(plugin.cloudChanged, plugin) end
+            end
+            -- straight in when you asked to read it and are not in the middle of another book
+            local okr, ReaderUI = pcall(require, "apps/reader/readerui")
+            local reading = okr and type(ReaderUI) == "table" and ReaderUI.instance and ReaderUI.instance.document
+            if open_after and not reading then open() return end
+            if not open_after and plugin.cloudChangedSoon then pcall(plugin.cloudChangedSoon, plugin) end
+            UIManager:show(ConfirmBox:new{
+                text = T(_("Downloaded “%1”. Open it now?"), file.name),
+                ok_text = _("Open"),
+                ok_callback = open,
+            })
+        elseif err == "cancelled" then
+            local part = ondemand.partial(dest, file)
+            if part > 0 then
+                UIManager:show(InfoMessage:new{ text = T(_("Stopped “%1” at %2. Tap it again to continue from there."),
+                    file.name, ondemand.size_text(part)), timeout = 3 })
+            end
+        else
+            local part = ondemand.partial(dest, file)
+            if part > 0 then
+                -- what arrived is kept: trying again continues from there
+                UIManager:show(ConfirmBox:new{
+                    text = T(_("Download stopped at %1 of %2: %3\n\nTry again? It continues from where it stopped."),
+                        ondemand.size_text(part), ondemand.size_text(file.size) ~= "" and ondemand.size_text(file.size) or "?",
+                        plainError(cfg, err)),
+                    ok_text = _("Try again"),
+                    ok_callback = function() self:downloadNow(item, dir, open_after, true) end,
+                })
+            else
+                UIManager:show(InfoMessage:new{ text = T(_("Download failed: %1"), plainError(cfg, err)) })
+            end
+        end
+    end
+    NetworkMgr:runWhenOnline(function()
+        local cfg = self:cfg()
+        if open_after then
+            local okr, fits, _names, why = pcall(ondemand.make_room, cfg, self:catalog(), self:loadState(), file.size, file.key)
+            if okr and fits == false then
+                UIManager:show(InfoMessage:new{ text = T(_("Cannot download “%1”: %2.\n\nRemove some books, or change Keep free at least or the Storage budget."), file.name, tostring(why)) })
+                return
+            end
+        end
+        local from = ondemand.partial(dest, file)
+        local how = bg.start(shared, { cfg = cfg, dir = dir, file = file, dest = item.dest,
+            schedule = function(t, f) UIManager:scheduleIn(t, f) end,
+            on_done = function(p, err) finished(cfg, p, err) end })
+        if how then
+            local size = ondemand.size_text(file.size)
+            local text
+            if how == "queued" then
+                text = T(_("“%1” will download after “%2”."), file.name, (bg.current(shared) or {}).name or "")
+            else
+                text = T(_("Downloading “%1”%2 in the background.%3"), file.name,
+                    size ~= "" and (" (" .. size .. ")") or "",
+                    open_after and ("\n" .. _("It opens when it is here; you can keep browsing or reading.")) or "")
+                if from > 0 then text = text .. "\n" .. T(_("Continuing from %1."), ondemand.size_text(from)) end
+            end
+            UIManager:show(InfoMessage:new{ text = text, timeout = 3 })
+            if shared.browser and shared.browser.menu then shared.browser:refresh() end
+            return
+        end
+        -- no background process here: on the main screen, as before v2.12
+        Trapper:wrap(function()
             local last = 0
-            local from = ondemand.partial(dest, file)
             Trapper:info(from > 0 and T(_("Continuing download from %1 (tap to stop)\n%2"), ondemand.size_text(from), file.name)
                 or T(_("Downloading (tap to stop)\n%1"), file.name))
             local ok, p, err = pcall(sync.download_one, cfg, dir, file, function(n)
@@ -1012,45 +1100,36 @@ function Browser:downloadNow(item, dir, open_after, asked)
             end, item.dest)
             Trapper:clear()
             if not ok then p, err = nil, p end
-            if p then
-                if self:queue()[file.key] then sync.queue_remove(self.plugin:config(), file.key) end
-                if open_after then
-                    ondemand.note_fetched(cfg, file.key)
-                    -- the cache cap and finished books, now that one more is here (not this one)
-                    pcall(ondemand.tidy_up, cfg, self:catalog(), self:loadState(), { [file.key] = true })
-                end
-                if open_after then
-                    self:close()
-                    self.plugin:openFile(p)
-                    -- a ☁ placeholder in a collection becomes this file (same place), once
-                    -- the book is open
-                    if self.plugin.cloudChangedSoon then pcall(self.plugin.cloudChangedSoon, self.plugin)
-                    elseif self.plugin.cloudChanged then pcall(self.plugin.cloudChanged, self.plugin) end
-                    return
-                end
-                self:refresh()
-                UIManager:show(ConfirmBox:new{
-                    text = T(_("Downloaded “%1”. Open it now?"), file.name),
-                    ok_text = _("Open"),
-                    ok_callback = function() self:close() self.plugin:openFile(p) end,
-                })
-            elseif err ~= "cancelled" then
-                local part = ondemand.partial(dest, file)
-                if part > 0 then
-                    -- what arrived is kept: trying again continues from there
-                    UIManager:show(ConfirmBox:new{
-                        text = T(_("Download stopped at %1 of %2: %3\n\nTry again? It continues from where it stopped."),
-                            ondemand.size_text(part), ondemand.size_text(file.size) ~= "" and ondemand.size_text(file.size) or "?",
-                            tostring(err)),
-                        ok_text = _("Try again"),
-                        ok_callback = function() self:downloadNow(item, dir, open_after, true) end,
-                    })
-                else
-                    UIManager:show(InfoMessage:new{ text = T(_("Download failed: %1"), plainError(cfg, err)) })
-                end
-            end
+            if err == "cancelled" then return end
+            finished(cfg, p, err)
         end)
     end)
+end
+
+--- A tap on a book that is downloading (or waiting its turn): how far it got, Stop.
+function Browser:downloadRunning(file)
+    local cur = bg.current(shared)
+    local text
+    if cur and cur.key == file.key then
+        local n = bg.bytes(shared) or ondemand.partial(self:destOf(self.plugin:config(), { file = file }), file)
+        text = T(_("Downloading “%1”: %2 of %3 so far."), file.name, ondemand.size_text(n or 0) ~= "" and ondemand.size_text(n or 0) or "0",
+            ondemand.size_text(file.size) ~= "" and ondemand.size_text(file.size) or "?")
+    else
+        text = T(_("“%1” is waiting for “%2” to finish downloading."), file.name, cur and cur.name or "")
+    end
+    UIManager:show(ConfirmBox:new{
+        text = text,
+        ok_text = _("Keep going"),
+        cancel_text = _("Stop download"),
+        cancel_callback = function()
+            if cur and cur.key == file.key then bg.stop(shared)
+            else
+                for i, q in ipairs(shared.dl_queue or {}) do
+                    if q.key == file.key then table.remove(shared.dl_queue, i) break end
+                end
+            end
+        end,
+    })
 end
 
 --- Download ahead: fetch the ticked books now, one after another (Wi-Fi on, the size/battery
