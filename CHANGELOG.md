@@ -1,5 +1,22 @@
 # Changelog
 
+## v2.11.1 (2026-12-10)
+
+* Safer ☁ placeholders: if a placeholder ever opens as a page (a way of opening books the plugin does
+  not catch), it is closed right away, taken out of History, and you get the usual **Download?**
+  question. Placeholders are also recognised when KOReader hands over the storage's real path.
+* Quicker answer when the Library server cannot be reached: server search, page count and cover give
+  up after about 8 seconds (they waited 30 before), and the message says what failed (address not
+  found, no answer, connection refused, secure connection) instead of a raw error.
+* Faster lists and taps: the sync state is kept in memory and only read again when it changes. Library
+  folders, taps, long-presses, book open and close no longer read it from storage each time. A book's
+  details read the descriptions file once, not on every tap.
+* Lighter collections update: nothing is written when nothing changed, each book file is checked once
+  (also when it is in several shelves), the update is skipped after the small sync that runs when a book
+  closes, and a downloaded ☁ book opens first, with its collection fixed a few seconds later.
+* Fewer writes while reading: your place and reading stats are kept in memory and written when the book
+  closes, the device sleeps, a sync starts, or every 10 minutes (every minute before).
+
 ## v2.11 (2026-12-10)
 
 * New: **browse-only (☁) books show in the mirrored KOReader collections.** A collection made from

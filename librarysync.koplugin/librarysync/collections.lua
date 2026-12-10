@@ -342,11 +342,21 @@ function M.stub_html(info)
         "</body></html>" })
 end
 
+-- Same content (plain values and nested tables)?
+local function same(a, b)
+    if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+    for k, v in pairs(a) do if not same(v, b[k]) then return false end end
+    for k in pairs(b) do if a[k] == nil then return false end end
+    return true
+end
+M.same = same
+
 --- Write the placeholders that are missing, save the index (stub path -> info) and delete the
--- placeholders no longer wanted.
+-- placeholders no longer wanted. Nothing is written when nothing changed.
 function M.write_stubs(cloud_dir, stubs)
     local index_path = cloud_dir .. "/index.lua"
-    local old = util.load_table(index_path) or {}
+    local old = util.load_cached(index_path) or {}
+    if next(stubs) == nil and next(old) == nil then return end
     util.mkdirs(cloud_dir)
     for p, info in pairs(stubs) do
         if not util.file_size(p) then
@@ -361,7 +371,7 @@ function M.write_stubs(cloud_dir, stubs)
             os.remove((p:gsub("/[^/]*$", "")))  -- its folder, once empty
         end
     end
-    util.save_table(index_path, stubs)
+    if not same(old, stubs) then util.save_table(index_path, stubs) end
 end
 
 --- The saved placeholder index (stub path -> info).
@@ -377,16 +387,23 @@ function M.mirror(cfg, mode, managed_path, rc_override)
     local rc = rc_override or M.adapter(RC)
     local desired, names, stubs, alts = {}, {}, {}, {}
     if mode ~= "off" then
-        local cat = util.load_table(cfg.catalog_path)
-        local state = util.load_table(cfg.state_path) or {}
-        local exists = function(p) return (util.file_size(p) or 0) > 0 end
+        -- read only here: the copies kept in memory will do
+        local cat = util.load_cached(cfg.catalog_path)
+        local state = util.load_cached(cfg.state_path) or {}
+        -- a book in several shelves and series is looked at once
+        local seen = {}
+        local exists = function(p)
+            local e = seen[p]
+            if e == nil then e = (util.file_size(p) or 0) > 0 seen[p] = e end
+            return e
+        end
         desired, names, stubs, alts = M.desired(cfg, state, M.groups(cat, mode), exists)
     end
     -- placeholders first: a collection entry needs its file to be there
     if cfg.cloud_dir then M.write_stubs(cfg.cloud_dir, stubs) end
     local managed = util.load_table(managed_path) or {}
     local new_managed, changed, details = M.apply(rc, desired, names, managed, alts)
-    util.save_table(managed_path, new_managed)
+    if not same(managed, new_managed) then util.save_table(managed_path, new_managed) end
     if not changed then return 0, {}, names end
     local n = 0
     for _ in pairs(changed) do n = n + 1 end

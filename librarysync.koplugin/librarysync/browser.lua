@@ -37,6 +37,27 @@ function Browser:cfg()
     return cfg
 end
 
+--- cfg for a quick question to the server while you wait: shorter time-outs.
+function Browser:quickCfg()
+    local cfg = self:cfg()
+    cfg.transport = httpmod.quick
+    return cfg
+end
+
+--- An error in plain words: network failures say which step failed (see more.describe_error);
+-- HTTP answers and the rest stay as they are.
+local NET_WORDS = { "timeout", "timed out", "refused", "host not found", "not known", "resolve",
+    "unreachable", "network", "certificate", "handshake", "ssl", "tls", "closed", "nodename", "no address" }
+local function plainError(cfg, err)
+    local e = tostring(err or "")
+    local low = e:lower()
+    for _i, w in ipairs(NET_WORDS) do
+        if low:find(w, 1, true) then return (more.describe_error(e, cfg.server)) end
+    end
+    return e
+end
+Browser.plainError = plainError
+
 local function num(n) return n and (n:gsub("%.0+$", "")) or nil end
 
 -- The title shown: messy file names tidied ("The_Martian_final (2).pdf" -> "The Martian") unless
@@ -91,6 +112,12 @@ end
 
 function Browser:loadState()
     return util.load_table(self.plugin:config().state_path) or { files = {} }
+end
+
+--- The sync state for reading only (lists, taps, details): kept in memory until the file
+-- changes. Never change it; use loadState for a copy to change and save.
+function Browser:viewState()
+    return util.load_cached(self.plugin:config().state_path) or { files = {} }
 end
 
 -- Where the file is on the device, if it is.
@@ -170,7 +197,7 @@ end
 -- In selection mode (self.select) a tap ticks a book instead, and the list starts with what
 -- to do with the ticked ones.
 function Browser:bookItems(books, folder_title)
-    local cfg, state, queue = self.plugin:config(), self:loadState(), self:queue()
+    local cfg, state, queue = self.plugin:config(), self:viewState(), self:queue()
     local mctx = self:markContext()
     local tidy = self:tidy()
     local items = {}
@@ -539,7 +566,7 @@ end
 
 function Browser:groupBooks(g, name, only_cloud, q)
     local list = {}
-    local cfg, state = self.plugin:config(), self:loadState()
+    local cfg, state = self.plugin:config(), self:viewState()
     local ws = q and q ~= "" and words(q) or nil
     for _i, b in ipairs(g.books) do
         local keep = true
@@ -597,7 +624,7 @@ function Browser:queueItems()
         end
     end
     table.sort(list, function(a, b) return (a.e.at or 0) < (b.e.at or 0) end)
-    local cfg, state = self.plugin:config(), self:loadState()
+    local cfg, state = self.plugin:config(), self:viewState()
     local mctx = self:markContext()
     local items = {}
     for _i, q in ipairs(list) do
@@ -673,7 +700,7 @@ function Browser:searchServer(q)
     NetworkMgr:runWhenOnline(function()
         Trapper:wrap(function()
             Trapper:info(T(_("Searching the Library for “%1”…"), q))
-            local cfg = self:cfg()
+            local cfg = self:quickCfg()
             local hits, seen, err = {}, {}, nil
             local page, n = cfg.server .. "/opds/search?q=" .. util.url_encode(q), 0
             while page and n < SEARCH_PAGES do
@@ -690,7 +717,7 @@ function Browser:searchServer(q)
             end
             Trapper:clear()
             if err and #hits == 0 then
-                UIManager:show(InfoMessage:new{ text = T(_("Search failed: %1"), tostring(err)) })
+                UIManager:show(InfoMessage:new{ text = T(_("Search failed: %1"), plainError(cfg, err)) })
                 return
             end
             self:push(view(T(_("Server: %1"), q), function()
@@ -826,7 +853,7 @@ end
 function Browser:openBook(item)
     local file = item.file
     local cfg = self.plugin:config()
-    local path = self:localCopy(cfg, item, self:loadState())
+    local path = self:localCopy(cfg, item, self:viewState())
     local browse = ondemand.is(cfg, file, item.book and item.book.folders)
     if path then
         if browse and path ~= cfg.open_path then
@@ -993,10 +1020,12 @@ function Browser:downloadNow(item, dir, open_after, asked)
                     pcall(ondemand.tidy_up, cfg, self:catalog(), self:loadState(), { [file.key] = true })
                 end
                 if open_after then
-                    -- a ☁ placeholder in a collection becomes this file (same place)
-                    if self.plugin.cloudChanged then pcall(self.plugin.cloudChanged, self.plugin) end
                     self:close()
                     self.plugin:openFile(p)
+                    -- a ☁ placeholder in a collection becomes this file (same place), once
+                    -- the book is open
+                    if self.plugin.cloudChangedSoon then pcall(self.plugin.cloudChangedSoon, self.plugin)
+                    elseif self.plugin.cloudChanged then pcall(self.plugin.cloudChanged, self.plugin) end
                     return
                 end
                 self:refresh()
@@ -1017,7 +1046,7 @@ function Browser:downloadNow(item, dir, open_after, asked)
                         ok_callback = function() self:downloadNow(item, dir, open_after, true) end,
                     })
                 else
-                    UIManager:show(InfoMessage:new{ text = T(_("Download failed: %1"), tostring(err)) })
+                    UIManager:show(InfoMessage:new{ text = T(_("Download failed: %1"), plainError(cfg, err)) })
                 end
             end
         end)
@@ -1098,7 +1127,7 @@ end
 function Browser:details(item)
     local b, f = item.book or {}, item.file
     local cfg = self.plugin:config()
-    local path = self:localCopy(cfg, item, self:loadState())
+    local path = self:localCopy(cfg, item, self:viewState())
     local lines = { b.title or f.name }
     if b.authors and #b.authors > 0 then lines[#lines + 1] = T(_("by %1"), table.concat(b.authors, ", ")) end
     if b.series and b.series ~= "" then
@@ -1138,7 +1167,7 @@ function Browser:details(item)
     end
     local pinned = self.plugin.isPinned and self.plugin:isPinned(f.key)
     if pinned then lines[#lines + 1] = _("Kept offline: cleanup and the storage budget leave it alone.") end
-    local summaries = util.load_table(cfg.summaries_path) or {}
+    local summaries = util.load_cached(cfg.summaries_path) or {}
     local summary = b.id and summaries[b.id]
     if summary and summary ~= "" then
         lines[#lines + 1] = ""
@@ -1213,7 +1242,7 @@ function Browser:fetchPages(item, after)
     NetworkMgr:runWhenOnline(function()
         Trapper:wrap(function()
             Trapper:info(_("Asking the Library for the page count…"))
-            local cfg = self:cfg()
+            local cfg = self:quickCfg()
             local ok, code, body = pcall(more.get_body, cfg, cfg.server .. "/api/downloads/" .. id .. "/reading-info")
             Trapper:clear()
             local pages
@@ -1232,7 +1261,7 @@ function Browser:fetchPages(item, after)
                     util.save_table(self.plugin:config().catalog_path, cat)
                 end
             else
-                local reason = not ok and tostring(code) or code == nil and tostring(body) or ("HTTP " .. tostring(code))
+                local reason = not ok and tostring(code) or code == nil and plainError(cfg, body) or ("HTTP " .. tostring(code))
                 local msg = ok and code == 200 and _("The Library does not know the page count of this file (an older Library, or a file it cannot read).")
                     or T(_("Could not ask the Library: %1"), reason)
                 UIManager:show(InfoMessage:new{ text = msg, timeout = 4 })
@@ -1248,19 +1277,24 @@ function Browser:showCover(b)
     NetworkMgr:runWhenOnline(function()
         Trapper:wrap(function()
             Trapper:info(_("Getting the cover…"))
-            local cfg = self:cfg()
+            local cfg = self:quickCfg()
             local path = (self.plugin.dataPath and self.plugin:dataPath("cover"):gsub("%.lua$", ".img")) or (cfg.base .. "/.librarysync-cover")
             local fh = io.open(path, "wb")
-            local code
+            local code, cerr
             if fh then
-                local okc, c = pcall(cfg.transport, b.cover, cfg.headers, function(chunk)
+                local okc, c, e = pcall(cfg.transport, b.cover, cfg.headers, function(chunk)
                     if chunk and chunk ~= "" then fh:write(chunk) end
                     return 1
                 end)
                 code = okc and c or nil
+                cerr = okc and e or c
                 fh:close()
             end
             Trapper:clear()
+            if fh and code == nil then
+                UIManager:show(InfoMessage:new{ text = T(_("Could not get the cover: %1"), plainError(cfg, cerr)) })
+                return
+            end
             if code ~= 200 or (util.file_size(path) or 0) == 0 then
                 UIManager:show(InfoMessage:new{ text = _("The Library has no cover for this book."), timeout = 3 })
                 return

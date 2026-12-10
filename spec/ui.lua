@@ -91,6 +91,8 @@ local ok, err = pcall(function()
     local http = require("librarysync/http")
     local real = http.get
     http.get = function(...) requests = requests + 1 return real(...) end
+    local real_quick = http.quick
+    http.quick = function(...) requests = requests + 1 return real_quick(...) end
 
     -- before any sync: nothing to browse, no server contact
     p:browse()
@@ -267,6 +269,13 @@ local ok, err = pcall(function()
         doc_settings = { readSetting = function() return nil end } } }
     r:init()
     r:onReaderReady()
+    r:onPageUpdate(50)
+    eq(dofile(tmp .. "/librarysync_positions.lua").dl2.percent, 0.25, "the first place is written")
+    -- v2.11.1: later places stay in memory (written at most every 10 minutes) until the close
+    r.last_note = 0
+    r:onPageUpdate(60)
+    eq(dofile(tmp .. "/librarysync_positions.lua").dl2.percent, 0.25, "not written a minute later")
+    r.last_note = 0
     r:onPageUpdate(50)
     r:onCloseDocument()
     local pos = dofile(tmp .. "/librarysync_positions.lua")
@@ -697,8 +706,9 @@ local ok, err = pcall(function()
     r5:onReaderReady()
     r5:onPageUpdate(1) r5:onPageUpdate(2) r5:onPageUpdate(3)
     r5:onCloseDocument()
+    -- (4: two turns here and two in the v2.11.1 place check above)
     r5:showStats()
-    assert(last("TextViewer").text:find("Today: 2 pages"), last("TextViewer").text)
+    assert(last("TextViewer").text:find("Today: 4 pages"), last("TextViewer").text)
 
     -- test connection: plain words, the version and what is supported
     done = true
@@ -948,6 +958,9 @@ local ok, err = pcall(function()
     dq.ok_callback()
     local real = tmp .. "/Library211/Telegram picks/Telegram Novel.epub"
     eq(opened[#opened], real, "the downloaded book opens: " .. tostring(last("InfoMessage") and last("InfoMessage").text) .. " / " .. tostring(last("ConfirmBox") and last("ConfirmBox").text))
+    -- v2.11.1: the collection is updated a moment after the book opened, not before
+    assert(picks[stub] and not picks[real], "the book opens first")
+    scheduled[#scheduled]()
     assert(picks[real] and not picks[stub], "the file took the placeholder's place")
     -- long-press on it: Remove download (keep ☁)
     local FM = stubs["apps/filemanager/filemanager"]
@@ -960,6 +973,19 @@ local ok, err = pcall(function()
     assert(picks[stub] and not picks[real], "placeholder back in the collection")
     local srow = FM.rows.librarysync_cloud(stub, true)
     assert(srow and srow[1].text:find("Download", 1, true), "placeholder long-press offers Download")
+    -- v2.11.1 safety net: a placeholder that opened as a page anyway is closed and asked about
+    do
+        local closed = 0
+        local ui0 = p.ui
+        p.ui = { document = { file = stub }, onClose = function() closed = closed + 1 end }
+        local nb = #shown
+        p:onReaderReady()
+        eq(closed, 1, "the page is closed")
+        scheduled[#scheduled]()
+        local q = last("ConfirmBox")
+        assert(#shown > nb and q.text:find("Download “Telegram Novel.epub”?", 1, true), q.text)
+        p.ui = ui0
+    end
     os.execute("pkill -f 'spec/server.py " .. (port + 2) .. "'")
     eq(#unnamed, 0, "unnamed full-screen lists: " .. table.concat(unnamed, ", "))
 end)

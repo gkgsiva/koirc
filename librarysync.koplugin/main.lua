@@ -19,7 +19,7 @@ local dlog = require("librarysync/debuglog")
 local progressmod = require("librarysync/progress")
 local conflicts = require("librarysync/conflicts")
 
-local VERSION = "2.11"
+local VERSION = "2.11.1"
 
 -- The running background sync. Module-level, so it survives the switch between the file
 -- browser's and the reader's plugin instances.
@@ -150,7 +150,7 @@ function LibrarySync:autoCheck(wifi_event)
         if not wifi_event then return end
         cfg.quick = true
     else
-        local st = util.load_table(self.state_path)
+        local st = util.load_cached(self.state_path)
         if st and st.last_sync and now - st.last_sync < 86400 then
             if wifi_event then self:retryCheck() end
             return
@@ -165,7 +165,7 @@ end
 --- Downloads left unfinished (the device slept, Wi-Fi dropped, KOReader closed) or failed, and
 -- books marked "Read later", waiting for a connection.
 function LibrarySync:retryWaiting()
-    local st = util.load_table(self.state_path) or {}
+    local st = util.load_cached(self.state_path) or {}
     local n = 0
     for _k in pairs(st.pending or {}) do n = n + 1 end
     for _k, f in pairs(st.failed or {}) do if (f.tries or 0) < 5 then n = n + 1 end end
@@ -339,15 +339,15 @@ function LibrarySync:askNumber(title, key, hint, after)
 end
 
 -- Reading stats: page turns are counted in memory (shared by the reader's and the file
--- browser's plugin instances) and written to settings/librarysync_stats.lua every minute, when
--- a book closes and before the device sleeps.
+-- browser's plugin instances) and written to settings/librarysync_stats.lua every 10 minutes,
+-- when a book closes and before the device sleeps (fewer writes while reading: v2.11.1).
 function LibrarySync:statsTick(page)
     if not self:get("keep_stats", true) or page == nil then return end
     Job.stats = Job.stats or { days = {} }
     self.stats_sess = self.stats_sess or {}
     more.stats_tick(Job.stats, self.stats_sess, page)
     local now = os.time()
-    if now - (Job.stats_flushed or 0) >= 60 then self:flushStats() end
+    if now - (Job.stats_flushed or 0) >= 600 then self:flushStats() end
 end
 
 function LibrarySync:flushStats()
@@ -576,7 +576,7 @@ end
 
 --- What the Library takes on the device (from the sizes the sync recorded) and what is free.
 function LibrarySync:storageText()
-    local st = util.load_table(self.state_path)
+    local st = util.load_cached(self.state_path)
     local used = 0
     for _k, rec in pairs(st and st.files or {}) do
         for _p, size in pairs(rec) do used = used + (tonumber(size) or 0) end
@@ -617,7 +617,7 @@ end
 function LibrarySync:openKey()
     if not (self.ui and self.ui.document and self.ui.document.file) then return nil end
     if self.book_key == nil then
-        self.book_key = sync.key_for_path(util.load_table(self.state_path), self.ui.document.file) or false
+        self.book_key = sync.key_for_path(util.load_cached(self.state_path), self.ui.document.file) or false
     end
     return self.book_key or nil
 end
@@ -704,7 +704,7 @@ function LibrarySync:offerNext(key)
     local file = sync.pick_format(nb.files or {}, sync.format_pref(cfg, dir))[1]
     if not file then return end
     local title = nb.title .. (nb.number and (" (#" .. nb.number:gsub("%.0+$", "") .. ")") or "")
-    local path = sync.find_local(cfg, file, util.load_table(self.state_path))
+    local path = sync.find_local(cfg, file, util.load_cached(self.state_path))
     if path then
         if mode == "auto" then
             notify(T(_("Next in %1 is on this device: %2"), book.series, title))
@@ -1078,7 +1078,7 @@ function LibrarySync:ask(title, key, hint, is_password, after)
 end
 
 function LibrarySync:lastSyncText()
-    local st = util.load_table(self.state_path)
+    local st = util.load_cached(self.state_path)
     if st and st.last_sync then return os.date("%Y-%m-%d %H:%M", st.last_sync) end
     return _("never")
 end
@@ -1799,20 +1799,35 @@ function LibrarySync:notePosition(force, forced_percent)
     local path = self.ui.document.file
     local key = self.book_key
     if key == nil then
-        key = sync.key_for_path(util.load_table(self.state_path), path) or false
+        key = sync.key_for_path(util.load_cached(self.state_path), path) or false
         self.book_key = key
     end
     if not key then return end
     self.last_note, self.last_percent = now, percent
-    local positions_path = DataStorage:getSettingsDir() .. "/librarysync_positions.lua"
-    local pending = util.load_table(positions_path) or {}
     local tz = math.floor((os.time() - os.time(os.date("!*t"))) / 60)
-    pending[key] = { percent = percent, at = now, tz = -tz, name = path:match("([^/]+)$") }
-    util.save_table(positions_path, pending)
+    -- kept in memory while reading; written when the book closes, the device sleeps, the book
+    -- ends, or every 10 minutes (one file write per minute before v2.11.1)
+    self.note_pending = { key = key, rec = { percent = percent, at = now, tz = -tz, name = path:match("([^/]+)$") } }
+    if force or now - (self.note_written or 0) >= 600 then self:writePosition() end
     if force then pcall(self.notePages, self) end
 end
 
+--- Write the place kept in memory by notePosition (the next sync sends it).
+function LibrarySync:writePosition()
+    local n = self.note_pending
+    if not n then return end
+    self.note_pending = nil
+    self.note_written = os.time()
+    local positions_path = DataStorage:getSettingsDir() .. "/librarysync_positions.lua"
+    local pending = util.load_table(positions_path) or {}
+    pending[n.key] = n.rec
+    util.save_table(positions_path, pending)
+end
+
 function LibrarySync:onReaderReady()
+    -- a ☁ placeholder opened as a page: back out and ask "Download?" instead
+    local okr, was = pcall(self.rescueOpenedStub, self)
+    if okr and was then return end
     self.book_key, self.last_percent = nil, nil
     self.stats_sess = {}
     if (self:get("pull_progress", true) and self:get("jump_mode", "ask") ~= "never") or self:conflictCount() > 0 then
@@ -1826,7 +1841,7 @@ end
 function LibrarySync:checkRemotePosition()
     if not (self.ui and self.ui.document and self.ui.document.file) then return end
     local path = self.ui.document.file
-    local st = util.load_table(self.state_path) or {}
+    local st = util.load_cached(self.state_path) or {}
     local key = sync.key_for_path(st, path)
     if not key then return end
     self.book_key = key
@@ -1879,6 +1894,7 @@ function LibrarySync:onPageUpdate(page)
 end
 function LibrarySync:onCloseDocument()
     self:notePosition(true)
+    pcall(self.writePosition, self)
     self.stats_sess = nil
     pcall(self.flushStats, self)
     local path = self.ui and self.ui.document and self.ui.document.file
@@ -1886,6 +1902,7 @@ function LibrarySync:onCloseDocument()
 end
 function LibrarySync:onSuspend()
     self:notePosition(true)
+    pcall(self.writePosition, self)
     if self.stats_sess then self.stats_sess.at = nil end  -- time asleep is not reading time
     pcall(self.flushStats, self)
 end
@@ -1900,7 +1917,7 @@ end
 function LibrarySync:pushOnClose(path)
     if not self:get("sync_on_close", true) or self:get("server", "") == "" then return end
     if Job.pid or not wifiOn() then return end
-    if not sync.key_for_path(util.load_table(self.state_path), path) then return end
+    if not sync.key_for_path(util.load_cached(self.state_path), path) then return end
     UIManager:scheduleIn(2, function()  -- KOReader saves the book's data as it closes
         if Job.pid or not wifiOn() then return end
         local cfg = self:config()
@@ -2057,7 +2074,7 @@ function LibrarySync:saveDebugLog()
     local path = self:debugLogPath()
     local extra = {}
     pcall(function()
-        local st = util.load_table(self.state_path) or {}
+        local st = util.load_cached(self.state_path) or {}
         local n, pend, failed = 0, 0, 0
         for _k in pairs(st.files or {}) do n = n + 1 end
         for _k in pairs(st.pending or {}) do pend = pend + 1 end
@@ -2386,6 +2403,9 @@ end
 function LibrarySync:startJob(cfg)
     local ok_ffi, ffiutil = pcall(require, "ffi/util")
     if not ok_ffi or not ffiutil.runInSubProcess or not ffiutil.isSubProcessDone then return false end
+    -- the place of the open book, kept in memory while reading: the sync sends it
+    pcall(self.writePosition, self)
+    if Job.plugin and Job.plugin ~= self then pcall(Job.plugin.writePosition, Job.plugin) end
     local progress_path, stop_path, result_path = jobPaths()
     os.remove(stop_path)
     os.remove(result_path)
@@ -2425,6 +2445,7 @@ function LibrarySync:startJob(cfg)
         Job.pid = nil
         os.remove(stop_path)
         os.remove(progress_path)
+        util.forget_cached()  -- the sync process wrote the state and catalog
         self:afterResult(cfg, res)
     end
     UIManager:scheduleIn(2, poll)
@@ -2434,6 +2455,8 @@ end
 --- On-screen sync with a "tap to stop" progress message (setting "Sync in the background" off,
 -- or when KOReader cannot start a background process).
 function LibrarySync:runForeground(cfg)
+    pcall(self.writePosition, self)
+    if Job.plugin and Job.plugin ~= self then pcall(Job.plugin.writePosition, Job.plugin) end
     Trapper:wrap(function()
         Trapper:info(_("Library sync: reading the server…"))
         local last = 0
@@ -2525,7 +2548,8 @@ function LibrarySync:afterResult(cfg, res, foreground)
     else
         UIManager:show(InfoMessage:new{ text = summary(res, cfg), timeout = quiet and 6 or nil })
     end
-    if self:get("collections", "off") ~= "off" and not res.error then
+    -- a push-only sync (on book close) changes no books: the collections stay as they are
+    if self:get("collections", "off") ~= "off" and not res.error and not cfg.push_only then
         local ok, n = pcall(self.updateCollections, self, true)
         if ok and type(n) == "number" and n > 0 and not cfg.auto then
             notify(T(_("Library: %1 KOReader collections updated."), n))
