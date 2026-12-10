@@ -185,7 +185,10 @@ local function ser(v, out)
     end
 end
 
+local cached = {}
+
 function M.save_table(path, tbl)
+    cached[path] = nil  -- load_cached reads it again
     local out = { "return " }
     ser(tbl, out)
     local f = io.open(path .. ".tmp", "wb")
@@ -205,8 +208,7 @@ end
 
 --- load_table for big files read often and changed rarely (the catalog): kept in memory and
 -- read again only when the file's size or time changed. Callers must not change the table
--- without saving it.
-local cached = {}
+-- without saving it (use load_table for a copy to change).
 function M.load_cached(path)
     if not (lfs and path) then return M.load_table(path) end
     local a = lfs.attributes(path)
@@ -216,6 +218,11 @@ function M.load_cached(path)
     local t = M.load_table(path)
     cached[path] = t and { size = a.size, mtime = a.modification, t = t } or nil
     return t
+end
+
+--- Forget what load_cached holds (another process wrote the files, e.g. a background sync).
+function M.forget_cached(path)
+    if path then cached[path] = nil else cached = {} end
 end
 
 return M

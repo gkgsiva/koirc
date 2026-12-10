@@ -26,7 +26,9 @@ return function(LS, ctx)
 local Job = ctx.Job
 local hooked = false
 
-local function plugin() return Job.plugin end
+-- The active instance; between instances (the file browser closing as a book opens) the last
+-- one, so a placeholder never slips through to the reader as a page.
+local function plugin() return Job.plugin or Job.last_plugin end
 
 --- The catalog book and file for a key, or nil.
 local function findBook(cfg, key)
@@ -58,8 +60,32 @@ function LS:cloudDir()
     return DataStorage:getSettingsDir() .. "/librarysync-cloud"
 end
 
+-- The placeholder folder as written, and its real path when that differs (a symlinked or
+-- bind-mounted storage: KOReader may hand us either form).
+local real_dir
+local function realDir(dir)
+    if real_dir == nil then
+        local ok, ffiutil = pcall(require, "ffi/util")
+        -- the settings folder always exists (the placeholder folder only after a mirror)
+        local parent, name = dir:match("^(.*)/([^/]+)$")
+        local r = parent and ok and ffiutil.realpath and ffiutil.realpath(parent) or nil
+        r = type(r) == "string" and (r .. "/" .. name) or nil
+        real_dir = (r and r ~= dir) and r or false
+    end
+    return real_dir or nil
+end
+
+--- A placeholder path in the form the index uses (cloudDir/...), or nil when it is none.
+function LS:cloudPath(path)
+    if type(path) ~= "string" then return nil end
+    local dir = self:cloudDir()
+    if coll.is_stub(dir, path) then return path end
+    local r = realDir(dir)
+    if r and coll.is_stub(r, path) then return dir .. path:sub(#r + 1) end
+end
+
 function LS:isCloudStub(path)
-    return coll.is_stub(self:cloudDir(), path)
+    return self:cloudPath(path) ~= nil
 end
 
 --- Mirror the collections again after a browse-only book came or went, so its entry switches
@@ -69,8 +95,20 @@ function LS:cloudChanged()
     pcall(self.updateCollections, self, true)
 end
 
+--- cloudChanged a few seconds from now, once the book that was just downloaded has opened
+-- (the collections update does not hold up opening it). Runs on whichever instance is active.
+function LS:cloudChangedSoon()
+    if self:get("collections", "off") == "off" then return end
+    local me = self
+    UIManager:scheduleIn(5, function()
+        local p = Job.plugin or me
+        if p.cloudChanged then pcall(p.cloudChanged, p) end
+    end)
+end
+
 --- Open a placeholder: ask, download, open (or open the file when it is here already).
 function LS:openCloud(stub)
+    stub = self:cloudPath(stub) or stub
     local cfg = self:config()
     local info = coll.stub_index(cfg.cloud_dir)[stub]
     local book, file = nil, nil
@@ -85,9 +123,9 @@ function LS:openCloud(stub)
     local item = { file = file, book = book, folder_title = info.folder }
     local path = br:localCopy(cfg, item, br:loadState())
     if path then
-        -- downloaded meanwhile (from the Library list): fix the collection, open the book
-        self:cloudChanged()
+        -- downloaded meanwhile (from the Library list): open the book, then fix the collection
         self:openFile(path)
+        self:cloudChangedSoon()
         return true
     end
     local dir = info.folder or (file.folders or {})[1]
@@ -100,7 +138,7 @@ end
 function LS:cloudBookAt(path)
     local cfg = self:config()
     if type(path) ~= "string" or path:sub(1, #cfg.base + 1) ~= cfg.base .. "/" then return nil end
-    local state = util.load_table(cfg.state_path) or {}
+    local state = util.load_cached(cfg.state_path) or {}
     for key, rec in pairs(state.files or {}) do
         if type(rec) == "table" and rec[path] then
             local b, f = findBook(cfg, key)
@@ -191,7 +229,8 @@ local function registerZenSource()
         end,
         bookInfo = function(path)
             local p = plugin()
-            if not (p and p:isCloudStub(path)) then return nil end
+            path = p and p:cloudPath(path)
+            if not path then return nil end
             local info = coll.stub_index(p:cloudDir())[path]
             if not info then return nil end
             return { title = "☁ " .. tostring(info.title or ""), authors = info.authors, series = info.series,
@@ -200,9 +239,40 @@ local function registerZenSource()
     })
 end
 
+--- Safety net (v2.11.1): a placeholder that opened as a page anyway (a way of opening books
+-- the hooks above do not see). Close it, take it out of History, go back to the file browser
+-- and ask "Download?" as a tap would. Called from onReaderReady; true when it was one.
+function LS:rescueOpenedStub()
+    local ui = self.ui
+    local file = ui and ui.document and ui.document.file
+    local stub = self:cloudPath(file)
+    if not stub then return false end
+    local me = self
+    UIManager:nextTick(function()
+        pcall(function() ui:onClose() end)
+        pcall(function()
+            local FileManager = require("apps/filemanager/filemanager")
+            local home = G_reader_settings and G_reader_settings:readSetting("home_dir") or me:config().base
+            if FileManager.instance then FileManager.instance:reinit(home)
+            else FileManager:showFiles(home) end
+        end)
+        pcall(function() require("readhistory"):removeItemByPath(file) end)
+        pcall(function() require("docsettings"):open(file):purge() end)
+        UIManager:scheduleIn(1, function()
+            local p = plugin() or me
+            local ok, err = pcall(p.openCloud, p, stub)
+            if not ok then
+                UIManager:show(InfoMessage:new{ text = T(_("Could not open “%1”: %2"), stub:match("([^/]+)$") or stub, tostring(err)) })
+            end
+        end)
+    end)
+    return true
+end
+
 --- Called from init (every plugin instance); the hooks are installed once.
 function LS:installCloud()
     Job.plugin = self
+    Job.last_plugin = self
     if hooked then return end
     hooked = true
     pcall(hookReader)

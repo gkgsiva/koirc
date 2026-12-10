@@ -1552,5 +1552,53 @@ test("v2.9 browse only: tidy titles, Telegram groups, page counts, cache cap, fi
     if not ok then error(err, 0) end
 end)
 
+test("v2.11.1: load_cached keeps a file in memory until it is saved or changes", function()
+    -- with a stand-in for KOReader's lfs (the plain luajit here has none)
+    local sizes = {}
+    package.loaded["librarysync/util"] = nil
+    package.preload["lfs"] = function() return { attributes = function(p)
+        local f = io.open(p, "rb") if not f then return nil end
+        local n = f:seek("end") f:close()
+        return { mode = "file", size = n, modification = sizes[p] or 1 }
+    end } end
+    local u = require("librarysync/util")
+    package.loaded["librarysync/util"] = util
+    package.preload["lfs"] = nil
+    package.loaded["lfs"] = nil
+    local p = tmp .. "/cached.lua"
+    u.save_table(p, { a = 1 })
+    local t1 = u.load_cached(p)
+    eq(t1.a, 1) eq(u.load_cached(p), t1, "same table the second time")
+    u.save_table(p, { a = 2 })
+    eq(u.load_cached(p).a, 2, "a save drops the copy in memory")
+    -- written by another process with the same size and time: forget_cached reads it again
+    writeFile(p, "return {[\"a\"]=3,}")
+    sizes[p] = nil
+    local t3 = u.load_cached(p)
+    u.forget_cached()
+    writeFile(p, "return {[\"a\"]=4,}")
+    assert(u.load_cached(p) ~= t3 and u.load_cached(p).a == 4, "forget_cached")
+end)
+
+test("v2.11.1: collections write nothing when nothing changed", function()
+    local coll = require("librarysync/collections")
+    local dir = tmp .. "/cloud1111"
+    local stubs = { [dir .. "/dl1/A ☁.html"] = { key = "dl1", title = "A" } }
+    local saves = 0
+    local real = util.save_table
+    util.save_table = function(...) saves = saves + 1 return real(...) end
+    coll.write_stubs(dir, stubs)
+    eq(saves, 1, "first time: index written")
+    coll.write_stubs(dir, { [dir .. "/dl1/A ☁.html"] = { key = "dl1", title = "A" } })
+    eq(saves, 1, "same placeholders: not written again")
+    coll.write_stubs(dir, {})
+    eq(saves, 2, "placeholder gone: written")
+    eq(readFile(dir .. "/dl1/A ☁.html"), nil, "and its file removed")
+    coll.write_stubs(tmp .. "/cloud-none", {})
+    eq(saves, 2, "no placeholders at all: nothing written")
+    util.save_table = real
+    assert(coll.same({ a = { 1, 2 } }, { a = { 1, 2 } }) and not coll.same({ a = 1 }, { a = 1, b = 2 }), "same()")
+end)
+
 print(string.format("\n%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

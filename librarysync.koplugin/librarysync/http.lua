@@ -35,14 +35,21 @@ local function request(url, params)
 end
 M._request = request
 
-function M.get(url, headers, sink)
+local function get(url, headers, sink, block, total)
     local socketutil_ok, socketutil = pcall(require, "socketutil")
-    if socketutil_ok then socketutil:set_timeout(30, 3600) end
+    if socketutil_ok then socketutil:set_timeout(block, total) end
     local code, hdrs = request(url, { method = "GET", headers = headers, sink = sink })
     if socketutil_ok then socketutil:reset_timeout() end
     if not code then return nil, hdrs end
     return code, hdrs or {}
 end
+
+--- GET for syncs and downloads: patient (30 s without data, an hour in all).
+function M.get(url, headers, sink) return get(url, headers, sink, 30, 3600) end
+
+--- GET for something you tapped and are waiting for (server search, page count, cover):
+-- gives up after 8 s without an answer (v2.11.1; it waited 30 s before).
+function M.quick(url, headers, sink) return get(url, headers, sink, 8, 45) end
 
 --- Send a request with a body (JSON for the Library API). Returns code, response body (or nil, err).
 function M.send(method, url, headers, body)
