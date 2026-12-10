@@ -1,5 +1,36 @@
 # Changelog
 
+## v2.13 (2026-12-10)
+
+Library management from the web and the device. Most of this needs a Library update (described in the
+project's prompt for the Library). Until the Library has it, each part is skipped quietly and
+everything works as before.
+
+* **Send to Kindle / Remove from Kindle on the web** *(needs the Library update)*: each sync registers
+  this device on the Library's Devices page, downloads the books sent to it (browse-only ones too), and
+  removes the ones you removed there. The sync summary lists them.
+* **Change feed** *(needs the Library update)*: a quick sync asks what changed since the last sync. When
+  books were removed, moved out of a folder or replaced, it does a full sync instead, so those changes
+  arrive right away instead of at the weekly full sync.
+* **Shelves from the device**: long-press a book, then **Shelves…**, to tick or untick your lists and
+  collections on the Library, or make a new list. The catalog and KOReader collections follow.
+  *(The Library must mark which shelves you can edit; until then the dialog says it can't.)*
+* **Per-device settings on the web** *(needs the Library update)*: folder rules and formats set for this
+  device on the Library go over the ones set here. *Folders to sync* shows them as "Library". Turn off
+  *Settings ▸ Library features ▸ Use settings from the Library* to ignore them.
+* **Exact reading position**: places sent to the Library include the exact spot (EPUB), the page and the
+  device. When the Library sends them back *(needs the Library update)*, the jump goes to that exact
+  spot, and the question names the device.
+* **Cleaner data**: the Library's own book titles and folder ids, kinds and counts are used when it sends
+  them *(Library update)*. Otherwise the plugin tidies titles and reads the folder text as before.
+* **On hold and reviews go to the Library**. A Library that refuses On hold gets the rest, and On hold
+  stays on the device. **Reading stats** are sent at each sync to a Library that keeps them *(Library
+  update)*; *Library features ▸ Send reading stats to the Library* turns this off.
+* **Wishes from accounts that are not admins** go to the Library for an admin to approve *(Library
+  update)*, instead of waiting on the device.
+* *Test connection* lists the new Library features as "not on this Library yet" instead of counting
+  them as missing.
+
 ## v2.12 (2026-12-10)
 
 * **Downloads you tap run in the background.** Tapping a ☁ book (in the Library list or in a

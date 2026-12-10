@@ -11,6 +11,7 @@ local wishlist = require("librarysync/wishlist")
 local update = require("librarysync/update")
 local progressmod = require("librarysync/progress")
 local ondemand = require("librarysync/ondemand")
+local libapi = require("librarysync/libapi")
 
 local M = {}
 
@@ -135,6 +136,17 @@ function M.folder_count(content)
     return tonumber(tostring(content or ""):match("·%s*(%d+)"))
 end
 
+--- Kind, count, id and editable of a /opds/folders entry, into folder (in place): from the
+-- Library's <library:folder id= kind= count= editable=/> (v2.13 contract), else from its text.
+function M.folder_info(folder, e)
+    local lf = e.library_folder or {}
+    folder.kind = (lf.kind and lf.kind ~= "") and lf.kind or M.folder_kind(e.content)
+    folder.count = tonumber(lf.count or "") or M.folder_count(e.content)
+    folder.id = tonumber(lf.id or "")
+    folder.editable = lf.editable == "true" or nil
+    return folder
+end
+
 local read_all  -- below
 
 --- The books of a Library folder found in /opds/all (each book entry names its folders as
@@ -190,8 +202,8 @@ function M.crawl(cfg, progress)
     for _, e in ipairs(ff.entries) do
         local l = xml.link(e, "subsection")
         if l then
-            local folder = { name = e.title, files = {}, url = util.resolve(folders_url, l.href),
-                             kind = M.folder_kind(e.content), count = M.folder_count(e.content) }
+            local folder = { name = e.title, files = {}, url = util.resolve(folders_url, l.href) }
+            M.folder_info(folder, e)
             local entries, files = nil, nil
             if not (cfg.skip_folders and cfg.skip_folders[e.title]) then
                 entries, files = M.folder_from_all(cfg, folder, all)
@@ -219,6 +231,7 @@ function M.entry_book(cfg, page, e)
     local cover = xml.link(e, "http://opds-spec.org/image")
     return {
         id = e.id ~= "" and e.id or e.title, title = e.title, authors = e.authors or {}, updated = e.updated or "",
+        display_title = (e.display_title and e.display_title ~= "") and e.display_title or nil,
         series = sname, number = snum, folders = xml.folders(e), files = files,
         progress = e.progress, last_read = util.iso_time(e.last_read), added = e.added,
         status = (e.status and e.status ~= "") and e.status or nil,
@@ -250,7 +263,9 @@ end
 function M.build_catalog(cfg, folders, progress)
     -- full_at: the last full sync (a weekly one follows the quick ones, see main.lua autoCheck)
     local cat = { synced_at = os.time(), full_at = os.time(), books = {}, reading = {}, folders = {} }
-    for _, f in ipairs(folders) do cat.folders[#cat.folders + 1] = { name = f.name, url = f.url, kind = f.kind, count = f.count } end
+    for _, f in ipairs(folders) do
+        cat.folders[#cat.folders + 1] = { name = f.name, url = f.url, kind = f.kind, count = f.count, id = f.id, editable = f.editable }
+    end
     local summaries = {}
     local function add(list)
         local seen = {}
@@ -324,8 +339,8 @@ function M.refresh_folders(cfg, cat, progress)
         local l = xml.link(e, "subsection")
         if l and e.title and e.title ~= "" and not seen[e.title] then
             seen[e.title] = true
-            local f = { name = e.title, url = util.resolve(url, l.href), kind = M.folder_kind(e.content),
-                        count = M.folder_count(e.content) }
+            local f = { name = e.title, url = util.resolve(url, l.href) }
+            M.folder_info(f, e)
             local was = old[f.name]
             list[#list + 1] = f
             local changed = not was or (was.count ~= nil and was.count ~= f.count)
@@ -752,6 +767,113 @@ function M.key_for_path(state, path)
     end
 end
 
+-------------------------------------------------------------------------------
+-- v2.13: the Library's devices, per-device settings, change feed, queue and stats
+-------------------------------------------------------------------------------
+
+--- At the start of a sync: register the device, take the Library's settings for it (over the
+-- device's own, for this run; main.lua applies the saved copy too), and read the change feed:
+-- a quick sync that would miss something (books removed, moved out of a folder, replaced)
+-- becomes a full one. Fills res.device_id, res.library_settings, res.changes_token, res.full_because.
+function M.library_start(cfg, state, res, progress)
+    if not cfg.server then return end
+    if cfg.device_path then
+        if progress and progress("Checking this device on the Library") == false then return end
+        local id = libapi.register(cfg)
+        res.device_id = id
+        if id and cfg.server_settings_path and cfg.library_settings ~= false then
+            local s = libapi.fetch_settings(cfg, id)
+            if s then
+                libapi.merge_settings(cfg, s)
+                local n = 0
+                for _ in pairs(s.folder_rules or {}) do n = n + 1 end
+                res.library_settings = n
+            end
+        end
+    end
+    local token = state.changes_token
+    local ch, why = libapi.changes(cfg, token)
+    if ch then
+        if token and ch.full and cfg.quick then
+            cfg.quick = nil
+            res.kind = "full"
+            res.full_because = ch.why or "changes on the Library"
+        end
+        res.changes_token = ch.token
+        if not res.changes_token and ch.full then
+            local now = libapi.changes(cfg, nil)  -- the token was too old: start again from now
+            res.changes_token = now and now.token or nil
+        end
+    elseif why ~= "unsupported" then
+        res.changes_error = why
+    end
+end
+
+--- The Library's Send to / Remove from this device queue: downloads the books sent (browse
+-- only or not: they were asked for), removes the ones to remove, and confirms each.
+-- Returns { sent = n, removed = n, failed = { "name: why" } } or nil.
+function M.device_queue(cfg, id, progress)
+    local items, err = libapi.queue(cfg, id)
+    if not items then return err ~= "unsupported" and { error = err } or nil end
+    if #items == 0 then return nil end
+    local out = { sent = 0, removed = 0, failed = {}, names = {} }
+    for _, it in ipairs(items) do
+        if progress and progress("Books sent from the Library") == false then break end
+        local file, folder = libapi.queue_file(cfg, it)
+        if it.action == "send" then
+            local state = util.load_table(cfg.state_path or "") or {}
+            local have = M.find_local(cfg, file, state)
+            local ok, p, derr = true, have, nil
+            if not have then ok, p, derr = pcall(M.download_one, cfg, folder, file, progress) end
+            if not ok then p, derr = nil, p end
+            if p then
+                out.sent = out.sent + 1
+                out.names[#out.names + 1] = file.title
+                -- a browse-only book asked for on purpose: keep it like one tapped open
+                pcall(ondemand.note_fetched, cfg, file.key)
+                libapi.queue_done(cfg, id, it.id, true)
+            else
+                out.failed[#out.failed + 1] = file.name .. ": " .. tostring(derr)
+                -- left waiting when the network failed (tried again next sync); a lasting
+                -- error is reported back
+                if derr and not tostring(derr):lower():find("timeout") and not tostring(derr):find("closed") then
+                    libapi.queue_done(cfg, id, it.id, false, derr)
+                end
+            end
+        else
+            local state = util.load_table(cfg.state_path or "") or {}
+            local paths, size = {}, 0
+            for p, sz in pairs((state.files or {})[file.key] or {}) do
+                if p ~= cfg.open_path and util.file_size(p) then paths[#paths + 1] = p size = size + (tonumber(sz) or 0) end
+            end
+            if #paths == 0 then
+                local p = M.find_local(cfg, file, state)
+                if p and p ~= cfg.open_path then paths[1] = p end
+            end
+            if #paths > 0 then
+                extras.remove_books(cfg, { { key = file.key, paths = paths, size = size, file = file, title = file.title } }, "library")
+                out.removed = out.removed + 1
+                out.names[#out.names + 1] = file.title
+            end
+            -- not on the device (or open right now: kept) counts as done
+            libapi.queue_done(cfg, id, it.id, true)
+        end
+    end
+    return out
+end
+
+--- Reading stats to the Library (POST /api/devices/<id>/stats), only the days that changed.
+function M.push_stats(cfg, id)
+    if not (cfg.stats_path and cfg.state_path) then return nil end
+    local stats = util.load_table(cfg.stats_path)
+    if not (stats and stats.days and next(stats.days)) then return 0 end
+    local state = util.load_table(cfg.state_path) or {}
+    local sent = state.stats_sent or {}
+    local n, err = libapi.push_stats(cfg, id, stats, sent)
+    if n and n > 0 then update_state(cfg, function(st) st.stats_sent = sent end) end
+    return n, err
+end
+
 --- Send the reading positions saved while reading ({ [key] = {percent=, at=, tz=} } in
 -- cfg.positions_path) to the Library server, which passes them on to Hardcover.
 -- Sent ones are removed; ones that fail stay for the next sync. Returns the number sent.
@@ -796,7 +918,14 @@ function M.push_positions(cfg, progress)
             -- kept on the device until the user picks a place
         elseif id and type(p) == "table" and p.percent then
             if progress and progress("Sending reading progress") == false then break end
-            local body = string.format('{"percent": %.4f, "at": %d, "tz": %d}', p.percent, p.at or os.time(), p.tz or 0)
+            local body = string.format('{"percent": %.4f, "at": %d, "tz": %d', p.percent, p.at or os.time(), p.tz or 0)
+            -- v2.13: the exact place too (a Library that does not keep them ignores them)
+            if type(p.xpointer) == "string" and p.xpointer ~= "" then body = body .. ', "xpointer": ' .. util.json_quote(p.xpointer) end
+            if tonumber(p.page) then body = body .. string.format(', "page": %d', p.page) end
+            if tonumber(p.pages) then body = body .. string.format(', "pages": %d', p.pages) end
+            local dev = cfg.device_path and util.load_table(cfg.device_path)
+            if dev and tonumber(dev.id) then body = body .. string.format(', "device": %d', dev.id) end
+            body = body .. "}"
             local code = (cfg.send or httpmod.send)("PUT", cfg.server .. "/api/downloads/" .. id .. "/position", cfg.headers, body)
             if code == 200 or code == 404 then sent[key] = p.at sent_pct[key] = p.percent end  -- 404: gone from the server
         elseif not id then
@@ -845,7 +974,7 @@ function M.pull_positions(cfg, cat, progress)
                 local id = download_id(f.key)
                 if id and files[f.key] and b.last_read > (seen[f.key] or 0) and asked < M.PULL_MAX then
                     if progress and progress("Getting reading progress") == false then break end
-                    local percent, at
+                    local percent, at, xp, dev_name
                     if not opds_only then
                         asked = asked + 1
                         local out = {}
@@ -854,6 +983,11 @@ function M.pull_positions(cfg, cat, progress)
                         local body = table.concat(out)
                         if code == 200 then
                             percent, at = util.json_number(body, "percent"), util.json_number(body, "updated_at")
+                            local okj, jv = pcall(require("librarysync/json").decode, body)
+                            if okj and type(jv) == "table" then
+                                xp = type(jv.xpointer) == "string" and jv.xpointer or nil
+                                dev_name = type(jv.device_name) == "string" and jv.device_name or nil
+                            end
                         elseif code == 403 then
                             opds_only = true
                         end
@@ -862,7 +996,8 @@ function M.pull_positions(cfg, cat, progress)
                     if percent and at then
                         local old = remote[f.key]
                         if not old or at > (old.at or 0) then
-                            remote[f.key] = { percent = percent, at = math.floor(at) }
+                            remote[f.key] = { percent = percent, at = math.floor(at),
+                                              xpointer = xp ~= "" and xp or nil, device = dev_name ~= "" and dev_name or nil }
                             n = n + 1
                         end
                     end
@@ -1180,6 +1315,10 @@ function M.run(cfg)
         if not cfg.only then
             -- books marked finished in KOReader (also from the file browser) go out as 100%
             if cfg.collect_finished then pcall(cfg.collect_finished, state) end
+            -- v2.13: this device on the Library (Devices page; first, so places sent say which
+            -- device), its settings from there, and what changed since the last sync. Each is
+            -- skipped when the Library does not have it.
+            M.library_start(cfg, state, res, progress)
             push_all()
             -- wishes made on the device go to the Library's typed list (it searches for them)
             if cfg.wishlist_path then
@@ -1496,6 +1635,17 @@ function M.run(cfg)
         local okm, paths = pcall(extras.refresh_meta, cfg, cat, state, progress, cfg.meta_force)
         res.meta_paths = okm and paths or nil
         if not okm then res.meta_error = tostring(paths) end
+    end
+    -- v2.13: books sent to / removed from this device on the Library, and reading stats
+    if not cfg.only and not cfg.retry and not res.cancelled and not res.error and res.device_id then
+        local okq, q = pcall(M.device_queue, cfg, res.device_id, progress)
+        if okq then res.device_queue = q else res.device_queue = { error = tostring(q) } end
+        local okst, n = pcall(M.push_stats, cfg, res.device_id)
+        res.stats_sent = okst and n or nil
+    end
+    -- the change feed's position, kept only when the sync got through
+    if res.changes_token and not res.error and not res.cancelled and not cfg.only then
+        update_state(cfg, function(st) st.changes_token = res.changes_token end)
     end
     -- covers for the ☁ placeholders in the mirrored collections (v2.12)
     if cfg.refresh_meta and cfg.cloud_dir and cfg.collections_mode and cfg.collections_mode ~= "off"

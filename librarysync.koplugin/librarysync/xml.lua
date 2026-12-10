@@ -70,6 +70,13 @@ function M.parse(xml)
             my_rating = tonumber(body:match("<library:my_rating>%s*([%d%.]+)%s*</library:my_rating>")),
             -- the book's length in printed pages (Hardcover's count, or one from the EPUB)
             pages = tonumber(body:match("<library:pages>%s*(%d+)%s*</library:pages>")),
+            -- v2.13: a readable title the Library made for a file-named book, and a folder's
+            -- id, kind, count and whether this account may edit it (on /opds/folders entries)
+            display_title = M.unescape((body:match("<library:display_title>(.-)</library:display_title>") or ""):gsub("^%s+", ""):gsub("%s+$", "")),
+            library_folder = (function()
+                local a = body:match("<library:folder%s+([^>]-)/?>")
+                return a and attrs(a) or nil
+            end)(),
             authors = (function()
                 local out = {}
                 for a in body:gmatch("<author>(.-)</author>") do

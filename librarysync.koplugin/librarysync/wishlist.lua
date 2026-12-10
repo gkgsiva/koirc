@@ -109,6 +109,9 @@ M.SERVER_TEXT = {
     done = "downloaded on the Library", owned = "on the Library", due = "the Library searches for it soon",
     waiting = "not found yet, the Library tries again later", gave_up = "the Library could not find it",
     needs_author = "needs an author", unreleased = "not released yet", read = "skipped (marked Read)",
+    -- v2.13: wishes of accounts that may not edit the lists (POST /api/wishes)
+    pending = "waiting for an admin to approve", approved = "approved, the Library searches for it",
+    declined = "declined by an admin", found = "found by the Library",
 }
 
 local function get_json(cfg, url)
@@ -139,6 +142,42 @@ end
 
 local function key_of(title, author) return M.norm(title) .. "|" .. M.norm(author or "") end
 
+--- v2.13: an account that may not edit the Auto download lists asks for its wishes instead
+-- (POST /api/wishes; an admin approves them on the Library), and reads back their state.
+-- Returns false when the Library has no such call (the wishes keep waiting, as before).
+local function request_instead(cfg, w, waiting, res)
+    local api = require("librarysync/libapi")
+    local sent = 0
+    for _, e in ipairs(waiting) do
+        local state, err = api.post_wish(cfg, e.title, e.author)
+        if not state then
+            if err == "unsupported" and sent == 0 then return false end
+            res.error = tostring(err)
+            break
+        end
+        e.state, e.sent_at, e.server, e.requested = "sent", os.time(), state, true
+        sent = sent + 1
+    end
+    local list = api.wishes(cfg)
+    if list then
+        local by = {}
+        for _, x in ipairs(list) do
+            if type(x.title) == "string" then by[key_of(x.title, type(x.author) == "string" and x.author or "")] = x end
+        end
+        for _, e in ipairs(w.items) do
+            local x = e.requested and by[key_of(e.title, e.author)]
+            if x and type(x.state) == "string" then e.server = x.state end
+        end
+    elseif sent == 0 then
+        return false
+    end
+    w.note = nil
+    res.sent = sent > 0 and sent or nil
+    res.requested = true
+    M.save(cfg, w)
+    return true
+end
+
 --- Send the waiting wishes (and take removed ones off), then read back what the server found.
 -- Returns { sent=, unsupported=true, refused=reason, error=, found= } (fields only when set).
 function M.push(cfg, progress)
@@ -153,6 +192,7 @@ function M.push(cfg, progress)
     if progress and progress("Sending the wishlist") == false then return res end
     local info, err = get_json(cfg, cfg.server .. "/api/autofill")
     if not info then
+        if err == 403 and request_instead(cfg, w, waiting, res) then return res end
         if err == 404 then res.unsupported = true w.note = "unsupported"
         elseif err == 403 then res.refused = "account" w.note = "account"
         elseif type(err) == "number" then res.error = "HTTP " .. err
@@ -164,7 +204,8 @@ function M.push(cfg, progress)
     for _, x in ipairs(type(info.watches) == "table" and info.watches or {}) do
         if type(x) == "table" and x.kind == "manual" and x.name == M.WATCH_NAME then watch = x break end
     end
-    if (#waiting > 0 or #w.removed > 0) and info.can_edit == false then
+    if (#waiting > 0 or #w.removed > 0 or sent_any) and info.can_edit == false then
+        if request_instead(cfg, w, waiting, res) then return res end
         res.refused = "admin" w.note = "admin"
         M.save(cfg, w)
         return res
@@ -210,7 +251,9 @@ function M.push(cfg, progress)
         end
         if code ~= 200 and code ~= 201 then
             if code == 404 then res.unsupported = true w.note = "unsupported"
-            elseif code == 403 then res.refused = "admin" w.note = "admin"
+            elseif code == 403 then
+                if request_instead(cfg, w, waiting, res) then return res end
+                res.refused = "admin" w.note = "admin"
             else res.error = code and ("HTTP " .. code) or tostring(body) end
             M.save(cfg, w)
             return res

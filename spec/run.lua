@@ -612,7 +612,7 @@ local function v23(port)
         r = sync.run(c)
         eq(r.statuses, 1) eq(r.notes, 1)
         local cl = calls(c)
-        eq(cl[1], 'status 2 {"rating": 4, "status": "dnf"}')
+        eq(cl[1], 'status 2 {"rating": 4, "review": "Fun", "status": "dnf"}', "v2.13: the review goes too")
         eq(cl[2], 'highlight 2 {"cfi": "koreader:/body/p[1]|/body/p[2]", "color": "pink", "note": "famous", "text": "It is a truth"}')
         r = sync.run(c)
         eq(r.statuses, 0) eq(r.notes, 0) eq(#calls(c), 2, "nothing sent twice")
@@ -733,14 +733,14 @@ test("v2.4: status queue against the Library's status call", function()
     end
     util.save_table(c.status_path, {
         dl1 = { status = "dnf", rating = 3.3, at = 1 },          -- sent, rating in half steps
-        dl2 = { status = "paused", at = 1 },                     -- the Library has no On hold
+        dl2 = { status = "paused", at = 1 },                     -- v2.13: On hold is sent
         dl3 = { status = "read", finished_at = 0, rating = 5, sent_rating = 5 }, -- only the status
         dl7 = { status = "dnf" },                                -- gone from the server
         dl8 = { rating = 9 },                                    -- refused
     })
     answer[7], answer[8] = 404, 400
     local n, unsupported = ex.push_status(c)
-    eq(n, 2) eq(unsupported, false)
+    eq(n, 3) eq(unsupported, false)
     local s = util.load_table(c.status_path)
     eq(s.dl1.sent_status, "dnf") eq(s.dl1.sent_rating, 3.3) eq(s.dl2.sent_status, "paused")
     eq(s.dl3.sent_status, "read") eq(s.dl7.sent_status, "dnf") eq(s.dl8.sent_rating, 9)
@@ -748,10 +748,26 @@ test("v2.4: status queue against the Library's status call", function()
     eq(table.concat(sent, "\n"), table.concat({
         'GET 7 position ',
         'PUT 1 status {"rating": 3.5000, "status": "dnf"}',
+        'PUT 2 status {"status": "paused"}',
         'PUT 3 status {"finished_at": "1970-01-01T00:00:00Z", "status": "finished"}',
         'PUT 7 status {"status": "dnf"}',
         'PUT 8 status {"rating": 5}',
     }, "\n"))
+    -- v2.13: a Library without On hold (400): sent again without it, On hold stays here
+    do
+        local c2 = { server = "http://x", headers = {}, status_path = tmp .. "/q2.status" }
+        local got = {}
+        c2.send = function(_m, _u, _h, body)
+            got[#got + 1] = body
+            if body:find("paused", 1, true) then return 400, '{"error": "bad status"}' end
+            return 200, "{}"
+        end
+        util.save_table(c2.status_path, { dl4 = { status = "paused", rating = 4, at = 1 } })
+        eq((ex.push_status(c2)), 1)
+        eq(got[2], '{"rating": 4}', "the rating still goes")
+        local s2 = util.load_table(c2.status_path)
+        eq(s2.dl4.sent_status, "paused") eq(s2.dl4.sent_rating, 4)
+    end
     -- a failed sync keeps the queue; the next one sends it
     sent = {}
     ex.set_local(c, "dl1", { status = "reading" })
@@ -1673,6 +1689,124 @@ test("v2.12: covers for ☁ placeholders: fetched once, set on the placeholder",
     coll.write_stubs(dir, stubs, { purge = function(p) purged[#purged + 1] = p end })
     eq(purged[1], stub1) eq(readFile(stub1), nil)
     eq(readFile(dir .. "/covers/dl1.png"), "PNG", "covers stay")
+end)
+
+test("v2.13: the Library's devices, queue, settings, change feed, stats, exact place, shelves, wishes", function()
+    local port = 18794
+    start(port, "v213")
+    local ok, err = pcall(function()
+        local api = require("librarysync/libapi")
+        local json = require("librarysync/json")
+        local function get(c, path)
+            local body = {}
+            require("socket.http").request{ url = c.server .. path, headers = { Authorization = "Bearer tok" }, sink = require("ltn12").sink.table(body) }
+            return table.concat(body)
+        end
+        local c = cfg(port, "v213")
+        c.catalog_path = tmp .. "/v213.catalog"
+        c.device_path = tmp .. "/v213.device"
+        c.device_name = "Test Kindle"
+        c.server_settings_path = tmp .. "/v213.settings"
+        c.stats_path = tmp .. "/v213.stats"
+        c.positions_path = tmp .. "/v213.positions"
+        c.version = "2.13"
+        util.save_table(c.stats_path, { days = { ["2026-12-09"] = { pages = 30, secs = 1800 } } })
+        util.save_table(c.positions_path, { dl2 = { percent = 0.4, at = 1796900000, tz = 0, xpointer = "/body/DocFragment[3]/body/p[7]/text().12", page = 40, pages = 100 } })
+        local r = sync.run(c)
+        assert(not r.error, tostring(r.error))
+        -- registered once, with a key it keeps
+        local dev = util.load_table(c.device_path)
+        eq(dev.id, 3) assert(dev.key and #dev.key == 24, "device key")
+        local cl = calls(c)
+        assert(cl[1]:find("device " .. dev.key .. " KOReader-LibrarySync", 1, true), cl[1])
+        -- the Library's settings for this device: "Reads" newest 2
+        local saved = util.load_table(c.server_settings_path)
+        eq(saved.folder_rules.Reads, 2)
+        local c2 = { folder_rules = { Reads = "unread", Other = "unread" }, skip_folders = {} }
+        local set = api.merge_settings(c2, saved)
+        eq(c2.folder_rules.Reads, 2) eq(c2.folder_rules.Other, "unread", "folders it does not name keep theirs") eq(set.Reads, true)
+        eq(api.rule_of("browse"), "off") eq(api.rule_of("newest:10"), 10) eq(api.rule_of("all"), "all") eq(api.rule_of("x"), nil)
+        -- the queue: Loose.epub sent into Reads, Dune removed; both confirmed
+        eq(r.device_queue.sent, 1) eq(r.device_queue.removed, 1)
+        assert(readFile(c.base .. "/Reads/Loose.epub"), "sent book downloaded")
+        eq(readFile(c.base .. "/Sci_Fi_ Classics/Dune Saga #1 - Dune.epub"), nil, "removed book gone")
+        local t = json.decode(get(c, "/test/dev"))
+        eq(#t.done, 2) eq(t.done[1][2], true)
+        -- reading stats: the day sent, not again
+        eq(#t.stats, 1) eq(t.stats[1].days[1].date, "2026-12-09") eq(t.stats[1].days[1].pages, 30) eq(t.stats[1].days[1].seconds, 1800)
+        -- the exact place went with the position
+        local pos = get(c, "/test/positions")
+        assert(pos:find('"xpointer": "/body/DocFragment[3]/body/p[7]/text().12"', 1, true) and pos:find('"page": 40', 1, true)
+            and pos:find('"device": 3', 1, true), pos)
+        -- folder ids and the Library's title
+        local cat = util.load_table(c.catalog_path)
+        local reads
+        for _, f in ipairs(cat.folders) do if f.name == "Reads" then reads = f end end
+        eq(reads.id, 11) eq(reads.editable, true) eq(reads.kind, "list")
+        local emma
+        for _, b in ipairs(cat.books) do if b.title == "Emma & Co.epub" then emma = b end end
+        eq(emma.display_title, "Emma and Company")
+        -- change feed: a token kept; a book moved out of a folder turns the next quick sync into a full one
+        local st = util.load_table(c.state_path)
+        assert(st.changes_token, "token kept")
+        r = sync.run(c)
+        eq(#json.decode(get(c, "/test/dev")).stats, 1, "stats not sent twice")
+        c.quick = true
+        r = sync.run(c)
+        eq(r.full_because, nil, "nothing changed: quick stays quick")
+        get(c, "/test/change?type=membership_removed")
+        c.quick = true
+        r = sync.run(c)
+        eq(r.full_because, "membership removed") eq(r.kind, "full")
+        -- a token too old (410): a full sync, and a fresh token
+        local st2 = util.load_table(c.state_path) st2.changes_token = "old" util.save_table(c.state_path, st2)
+        c.quick = true
+        r = sync.run(c)
+        assert(r.full_because, "old token: full") assert(util.load_table(c.state_path).changes_token ~= "old", "fresh token")
+        -- shelves
+        c.transport, c.headers = require("librarysync/http").get, require("librarysync/http").auth_headers(c)
+        assert(api.add_to_folder(c, 11, 2)) assert(api.remove_from_folder(c, 11, 2))
+        local nf = api.create_folder(c, "To read", "list")
+        eq(nf.id, 20) eq(nf.title, "To read")
+        -- wishes from an account that is not an admin
+        eq((api.post_wish(c, "Dune Messiah", "Frank Herbert")), "pending")
+        local ws = api.wishes(c)
+        eq(ws[1].title, "Dune Messiah") eq(ws[1].state, "approved")
+        cl = calls(c)
+        local all = table.concat(cl, "\n")
+        assert(all:find("shelf add 11 2", 1, true) and all:find("shelf remove 11 2", 1, true)
+            and all:find("newfolder To read list", 1, true) and all:find("wish Dune Messiah / Frank Herbert", 1, true), all)
+    end)
+    stop(port)
+    if not ok then error(err, 0) end
+end)
+
+test("v2.13: a Library without the new calls: everything carries on", function()
+    local port = 18795
+    start(port)
+    local ok, err = pcall(function()
+        local api = require("librarysync/libapi")
+        local c = cfg(port, "v213old")
+        c.catalog_path = tmp .. "/v213old.catalog"
+        c.device_path = tmp .. "/v213old.device"
+        c.server_settings_path = tmp .. "/v213old.settings"
+        c.stats_path = tmp .. "/v213old.stats"
+        util.save_table(c.stats_path, { days = { ["2026-12-09"] = { pages = 3, secs = 60 } } })
+        local r = sync.run(c)
+        eq(r.downloaded, 3) eq(#r.failed, 1)
+        eq(r.device_id, nil) eq(r.device_queue, nil) eq(r.changes_error, nil)
+        eq(util.load_table(c.device_path).id, nil, "not registered")
+        c.quick = true
+        r = sync.run(c)
+        assert(not r.error and r.full_because == nil, tostring(r.error))
+        c.transport, c.headers = require("librarysync/http").get, require("librarysync/http").auth_headers(c)
+        local v, why = api.create_folder(c, "X", "list")
+        eq(v, nil) eq(why, "unsupported")
+        v, why = api.post_wish(c, "X", "Y")
+        eq(v, nil) eq(why, "unsupported")
+    end)
+    stop(port)
+    if not ok then error(err, 0) end
 end)
 
 print(string.format("\n%d passed, %d failed", passed, failed))

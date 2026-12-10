@@ -19,7 +19,7 @@ local dlog = require("librarysync/debuglog")
 local progressmod = require("librarysync/progress")
 local conflicts = require("librarysync/conflicts")
 
-local VERSION = "2.12"
+local VERSION = "2.13"
 
 -- The running background sync. Module-level, so it survives the switch between the file
 -- browser's and the reader's plugin instances.
@@ -899,7 +899,7 @@ function LibrarySync:showRemoved()
                 text = e.title or "?",
                 mandatory = (e.why == "budget" and _("storage budget") or e.why == "manual" and _("removed by you")
                     or e.why == "browse" and _("browse only, finished") or e.why == "cache" and _("browse-only cache")
-                    or _("finished")) .. " · "
+                    or e.why == "library" and _("removed on the Library") or _("finished")) .. " · "
                     .. os.date("%Y-%m-%d", e.at or 0) .. (e.size and (" · " .. util.mb(e.size)) or ""),
                 callback = function() choose(e) end,
             }
@@ -996,6 +996,24 @@ function LibrarySync:set(k, v)
 end
 
 function LibrarySync:config()
+    local cfg = self:baseConfig()
+    -- v2.13: folder rules and formats set for this device on the Library's Devices page
+    -- (saved by the last sync) go over the ones set here
+    if cfg.library_settings ~= false then
+        local okm, set = pcall(require("librarysync/libapi").merge_settings, cfg, util.load_cached(cfg.server_settings_path))
+        cfg.library_set = okm and set or {}
+    end
+    return cfg
+end
+
+--- A short name for this device on the Library's Devices page.
+local function deviceName()
+    local ok, Device = pcall(require, "device")
+    local model = ok and type(Device) == "table" and (Device.model or (Device.getDeviceModel and Device:getDeviceModel())) or nil
+    return "KOReader" .. (type(model) == "string" and model ~= "" and (" (" .. model .. ")") or "")
+end
+
+function LibrarySync:baseConfig()
     return {
         server = util.normalize_server(self:get("server", "")),
         auth = self:get("auth", "basic"),
@@ -1050,6 +1068,12 @@ function LibrarySync:config()
         ondemand_keep = self:get("ondemand_keep", 0),
         ondemand_remove_days = self:get("ondemand_remove_days", 0),
         preview_min = self:get("preview_min", 10),
+        -- v2.13: this device on the Library, its settings there, reading stats sent there
+        device_path = self:dataPath("device"),
+        device_name = self:get("device_name", nil) or deviceName(),
+        server_settings_path = self:dataPath("server_settings"),
+        library_settings = self:get("library_settings", true),
+        stats_path = self:get("keep_stats", true) and self:get("send_stats", true) and self:dataPath("stats") or nil,
         started = function(path)
             -- opened in KOReader on this device (has reading data): never removed by a folder rule
             local ok, DocSettings = pcall(require, "docsettings")
@@ -1458,7 +1482,7 @@ function LibrarySync:addToMainMenu(menu_items)
                           function() if tm and tm.updateItems then tm:updateItems() end end)
                   end },
                 { text = _("Keep reading stats"), keep_menu_open = true,
-                  help_text = _("Pages read and reading time per day and week, for every book you read in KOReader. Kept on this device."),
+                  help_text = _("Pages read and reading time per day and week, for every book you read in KOReader. Kept on this device, and sent to a Library that keeps them (Library features)."),
                   checked_func = function() return self:get("keep_stats", true) end,
                   callback = function() self:set("keep_stats", not self:get("keep_stats", true)) end },
                 { text = _("Show reading stats"), callback = function() self:showStats() end },
@@ -1466,6 +1490,23 @@ function LibrarySync:addToMainMenu(menu_items)
                   help_text = _("Lists and book details show about how long each book still takes you, from your reading speed (the stats above) and the book's length."),
                   checked_func = function() return self:get("show_time_left", true) end,
                   callback = function() self:set("show_time_left", not self:get("show_time_left", true)) end },
+            } },
+            { text = _("Library features"), sub_item_table = {
+                { text_func = function()
+                      local d = util.load_table(self:dataPath("device")) or {}
+                      if d.id then return T(_("This device on the Library: %1 (no. %2)"), d.name or _("registered"), d.id) end
+                      return _("This device on the Library: not yet (needs a newer Library)")
+                  end, keep_menu_open = true,
+                  help_text = _("Each sync makes this device known to the Library, for its Devices page: there you can send books to this device or take them off, and set its folders and formats. A Library without that page is left alone."),
+                  callback = function(tm) if tm and tm.updateItems then tm:updateItems() end end },
+                { text = _("Use settings from the Library"), keep_menu_open = true,
+                  help_text = _("Folders to sync and formats set for this device on the Library's Devices page go over the ones set here (Folders to sync shows them as “Library”). Off: only the ones set here count."),
+                  checked_func = function() return self:get("library_settings", true) end,
+                  callback = function() self:set("library_settings", not self:get("library_settings", true)) end },
+                { text = _("Send reading stats to the Library"), keep_menu_open = true,
+                  help_text = _("At each sync, the pages and reading time per day (from Keep reading stats) go to the Library, for its reading-stats page. A Library without that page is left alone."),
+                  checked_func = function() return self:get("send_stats", true) end,
+                  callback = function() self:set("send_stats", not self:get("send_stats", true)) end },
             } },
             { text = _("Test connection"),
               help_text = _("Checks the address, the sign-in, the catalog, the account and the server version, and lists what the server supports and what is missing."),
@@ -1516,10 +1557,16 @@ function LibrarySync:chooseFolders()
     local menu
     local function build()
         local items = {}
+        local cfg = self:config()
         for _i, f in ipairs(cat.folders) do
+            -- v2.13: set for this device on the Library's Devices page: shown, changed there
+            local lib = cfg.library_set and cfg.library_set[f.name]
+            local lib_rule = lib and ((cfg.skip_folders or {})[f.name] and "off" or (cfg.folder_rules or {})[f.name] or "all")
             items[#items + 1] = {
-                text = f.name, mandatory = ruleLabel(self:folderRule(f.name)),
-                callback = function()
+                text = f.name, mandatory = lib and (ruleLabel(lib_rule) .. " · " .. _("Library")) or ruleLabel(self:folderRule(f.name)),
+                callback = lib and function()
+                    UIManager:show(InfoMessage:new{ text = T(_("“%1” is set on the Library's Devices page for this device. Change it there, or turn off Settings ▸ Library features ▸ Use settings from the Library."), f.name) })
+                end or function()
                     local cur, nxt = self:folderRule(f.name), RULES[1]
                     for i, r in ipairs(RULES) do if r == cur then nxt = RULES[i % #RULES + 1] end end
                     self:setFolderRule(f.name, nxt)
@@ -1813,7 +1860,17 @@ function LibrarySync:notePosition(force, forced_percent)
     local tz = math.floor((os.time() - os.time(os.date("!*t"))) / 60)
     -- kept in memory while reading; written when the book closes, the device sleeps, the book
     -- ends, or every 10 minutes (one file write per minute before v2.11.1)
-    self.note_pending = { key = key, rec = { percent = percent, at = now, tz = -tz, name = path:match("([^/]+)$") } }
+    local rec = { percent = percent, at = now, tz = -tz, name = path:match("([^/]+)$") }
+    -- v2.13: the exact place (EPUB and other reflowable books) and the page, for the Library
+    pcall(function()
+        local doc = self.ui.document
+        if self.ui.rolling and doc.getXPointer then
+            local xp = doc:getXPointer()
+            if type(xp) == "string" and xp ~= "" then rec.xpointer = xp end
+        end
+    end)
+    if page and pages and pages > 0 then rec.page, rec.pages = page, pages end
+    self.note_pending = { key = key, rec = rec }
     if force or now - (self.note_written or 0) >= 600 then self:writePosition() end
     if force then pcall(self.notePages, self) end
 end
@@ -1873,6 +1930,11 @@ function LibrarySync:checkRemotePosition()
     local function go()
         handled()
         local Event = require("ui/event")
+        -- v2.13: the exact place when the Library kept it (EPUB), else the percentage
+        if r.xpointer and self.ui.rolling then
+            local okx = pcall(function() self.ui:handleEvent(Event:new("GotoXPointer", r.xpointer, r.xpointer)) end)
+            if okx then return end
+        end
         self.ui:handleEvent(Event:new("GotoPercent", r.percent * 100))
     end
     if self:get("jump_mode", "ask") == "always" or r.jump then
@@ -1887,8 +1949,9 @@ function LibrarySync:checkRemotePosition()
     end
     local ConfirmBox = require("ui/widget/confirmbox")
     UIManager:show(ConfirmBox:new{
-        text = T(_("You read this book to %1% on another device (%2). Here you are at %3%.\n\nGo to %1%?"),
-            math.floor(r.percent * 100 + 0.5), os.date("%Y-%m-%d %H:%M", r.at), math.floor(cur * 100 + 0.5)),
+        text = T(_("You read this book to %1% on %4 (%2). Here you are at %3%.\n\nGo to %1%?"),
+            math.floor(r.percent * 100 + 0.5), os.date("%Y-%m-%d %H:%M", r.at), math.floor(cur * 100 + 0.5),
+            r.device or _("another device")),
         ok_text = _("Go there"), cancel_text = _("Stay here"),
         ok_callback = go, cancel_callback = handled,
     })
@@ -2329,6 +2392,15 @@ local function summary(res, cfg)
         else
             lines[#lines + 1] = _("Sync finished.")
         end
+        if res.full_because then
+            lines[#lines + 1] = T(_("A full sync instead of a quick one: %1."), res.full_because)
+        end
+        local dq = res.device_queue
+        if dq and not dq.error then
+            if (dq.sent or 0) > 0 then lines[#lines + 1] = T(_("Sent from the Library: %1"), table.concat(dq.names or {}, ", ")) end
+            if (dq.removed or 0) > 0 then lines[#lines + 1] = T(_("Removed on the Library's request: %1"), dq.removed) end
+            for _i, f in ipairs(dq.failed or {}) do lines[#lines + 1] = "• " .. f end
+        end
         if (res.downloaded or 0) > 0 and (res.bytes or 0) > 0 then
             local secs = res.download_secs or 0
             lines[#lines + 1] = T(_("Downloaded: %1 (%2 in %3%4)"), res.downloaded, progressmod.mb(res.bytes),
@@ -2388,6 +2460,7 @@ local function summary(res, cfg)
         if w.sent then lines[#lines + 1] = T(_("Wishlist: %1 books sent to the Library to find"), w.sent) end
         if w.unsupported then lines[#lines + 1] = _("Wishlist: this Library server cannot take wishes yet; they wait on the device.") end
         if w.refused == "admin" then lines[#lines + 1] = _("Wishlist: only an admin account can add to the Library's lists; the wishes wait on the device.") end
+        if w.requested and w.sent then lines[#lines + 1] = T(_("Wishlist: %1 wishes sent to the Library for an admin to approve."), w.sent) end
         if w.error then lines[#lines + 1] = T(_("Wishlist not sent: %1 (tried again next sync)"), tostring(w.error)) end
         if res.wish_arrived then
             lines[#lines + 1] = T(_("Wished-for books now in the Library: %1"), table.concat(res.wish_arrived, ", "))
@@ -2544,11 +2617,16 @@ function LibrarySync:afterResult(cfg, res, foreground)
         elseif (res.downloaded or 0) > 0 then
             notify(T(_("Library: %1 new books downloaded."), res.downloaded))
         end
+        local dq = res.device_queue
+        if dq and ((dq.sent or 0) > 0 or (dq.removed or 0) > 0) then
+            notify(T(_("Library: %1 books sent to this device, %2 removed."), dq.sent or 0, dq.removed or 0))
+        end
     elseif foreground then
         UIManager:show(InfoMessage:new{ text = summary(res, cfg) })
     elseif quiet and (res.downloaded or 0) == 0 and not res.cancelled and #(res.removed or {}) == 0
         and #(res.auto_removed or {}) == 0 and not res.status_unsupported and not res.deferred
         and not res.update and (res.conflicts or 0) == 0 and not res.wish_arrived
+        and not (res.device_queue and ((res.device_queue.sent or 0) > 0 or (res.device_queue.removed or 0) > 0))
         and not (res.wish and (res.wish.sent or res.wish.error or res.wish.refused or res.wish.unsupported)) then
         notify(_("Library sync: everything is already on the device."))
     else

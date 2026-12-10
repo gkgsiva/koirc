@@ -103,7 +103,7 @@ end
 
 local function stubTitle(cfg, book, file)
     local t = book.title or file.name or ""
-    if cfg.tidy_titles ~= false then t = ondemand.tidy(t) or t
+    if cfg.tidy_titles ~= false then t = book.display_title or ondemand.tidy(t) or t
     else
         local base, ext = t:match("^(.+)%.([%w]+)$")
         if base and ondemand.FORMAT_SET[ext:lower()] then t = base end

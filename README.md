@@ -83,6 +83,12 @@ synced `Library` folder is also available offline.
 * **Sync automatically**: *off*, *when Wi-Fi connects* (a quick sync, at most once an hour, and a full sync once a week) or *once a
   day* (a full sync when Wi-Fi is on and the last sync is a day old). It runs in the background, only
   shows a short note when books arrive, and never turns Wi-Fi on by itself.
+* **Library features** (v2.13, need the matching Library update; skipped quietly until then): this
+  device on the Library's Devices page, books **sent to / removed from** the device from the web, a
+  **change feed** that makes quick syncs catch removals and moves, **Shelves…** on a book's long-press to
+  edit your lists and collections, **per-device settings** set on the web (*Use settings from the
+  Library*), exact reading positions, On hold, reviews and **reading stats** sent to the Library, and
+  wishes from accounts that are not admins.
 * **Storage**: the settings show how much the Library takes and what is free. **Keep free at least**
   (50 MB to 1 GB, default 100 MB): a sync pauses before a download would go below it.
 * **Mark as finished**: *Library: mark this book as finished* in the reader's Tools menu, or KOReader's

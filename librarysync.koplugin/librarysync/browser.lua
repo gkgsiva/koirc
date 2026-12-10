@@ -65,7 +65,7 @@ local function num(n) return n and (n:gsub("%.0+$", "")) or nil end
 -- "Tidy messy file names" is off.
 local function shownTitle(book, tidy)
     local t = book.title
-    if tidy ~= false then t = ondemand.tidy(t) end
+    if tidy ~= false then t = book.display_title or ondemand.tidy(t) end  -- v2.13: the Library's own
     return t
 end
 
@@ -1269,6 +1269,13 @@ function Browser:details(item)
     if b.cover then
         row3[#row3 + 1] = { text = _("Cover"), callback = function() self:showCover(b) end }
     end
+    if require("librarysync/extras").download_id(f.key) then
+        -- v2.13: the book's lists and collections on the Library, ticked here
+        row3[#row3 + 1] = { text = _("Shelves…"), callback = function()
+            UIManager:close(viewer)
+            self:shelves(item)
+        end }
+    end
     if not path and not pages and require("librarysync/extras").download_id(f.key) then
         row3[#row3 + 1] = { text = _("Page count"), callback = function()
             UIManager:close(viewer)
@@ -1309,6 +1316,117 @@ function Browser:details(item)
         buttons_table = #row3 > 0 and { row3, row2, row } or { row2, row },
     }
     UIManager:show(viewer)
+end
+
+--- v2.13: tick or untick the book's lists and collections on the Library, or make a new list.
+-- Needs a Library with shelf editing (<library:folder editable="true"> and /api/folders).
+function Browser:shelves(item)
+    local b, f = item.book or {}, item.file
+    local id = require("librarysync/extras").download_id(f.key)
+    local cat = self:catalog()
+    local mine = {}
+    for _i, fo in ipairs(cat and cat.folders or {}) do
+        if fo.editable and fo.id then mine[#mine + 1] = fo end
+    end
+    if not (id and cat) then return end
+    if not self.plugin:checkReady() then return end
+    local has = {}
+    for _i, n in ipairs(b.folders or {}) do has[n] = true end
+    local ButtonDialog = require("ui/widget/buttondialog")
+    local dlg
+    -- after a change on the Library: the catalog here and the KOReader collections follow
+    local function note(name, inside, folder_entry)
+        local c = util.load_table(self.plugin:config().catalog_path)
+        if not c then return end
+        if folder_entry then
+            local known = false
+            for _i, fo in ipairs(c.folders or {}) do if fo.name == folder_entry.name then known = true end end
+            if not known then c.folders = c.folders or {} table.insert(c.folders, folder_entry) end
+        end
+        for _i, cb in ipairs(c.books or {}) do
+            if cb.id == b.id then
+                cb.folders = cb.folders or {}
+                local at
+                for i, n in ipairs(cb.folders) do if n == name then at = i end end
+                if inside and not at then cb.folders[#cb.folders + 1] = name end
+                if not inside and at then table.remove(cb.folders, at) end
+                for _j, cf in ipairs(cb.files or {}) do cf.folders = cb.folders end
+                b.folders = cb.folders
+            end
+        end
+        util.save_table(self.plugin:config().catalog_path, c)
+        if self.plugin.cloudChanged then pcall(self.plugin.cloudChanged, self.plugin) end
+        self:refresh()
+    end
+    local function call(what, fn, after)
+        NetworkMgr:runWhenOnline(function()
+            Trapper:wrap(function()
+                Trapper:info(what)
+                local cfg = self:quickCfg()
+                local ok, v, err = pcall(fn, cfg)
+                Trapper:clear()
+                if not ok then v, err = nil, v end
+                if not v then
+                    local msg = err == "unsupported" and _("This Library cannot change shelves from here yet (it needs the shelf editing update).")
+                        or err == "refused" and _("The Library did not allow this change (not your list or collection).")
+                        or T(_("Could not change the shelf: %1"), plainError(cfg, err))
+                    UIManager:show(InfoMessage:new{ text = msg })
+                    return
+                end
+                after(v)
+                self:shelves(item)
+            end)
+        end)
+    end
+    local api = require("librarysync/libapi")
+    local buttons = {}
+    for _i, fo in ipairs(mine) do
+        local inside = has[fo.name]
+        buttons[#buttons + 1] = {{ text = (inside and "☑ " or "☐ ") .. fo.name, callback = function()
+            UIManager:close(dlg)
+            if inside then
+                call(T(_("Taking it off “%1”…"), fo.name), function(cfg) return api.remove_from_folder(cfg, fo.id, id) end,
+                    function() note(fo.name, false) end)
+            else
+                call(T(_("Putting it on “%1”…"), fo.name), function(cfg) return api.add_to_folder(cfg, fo.id, id) end,
+                    function() note(fo.name, true) end)
+            end
+        end }}
+    end
+    buttons[#buttons + 1] = {{ text = _("New list…"), callback = function()
+        UIManager:close(dlg)
+        local InputDialog = require("ui/widget/inputdialog")
+        local input
+        input = InputDialog:new{
+            title = _("New list on the Library"),
+            buttons = {{
+                { text = _("Cancel"), id = "close", callback = function() UIManager:close(input) end },
+                { text = _("Make it"), is_enter_default = true, callback = function()
+                    local title = util.trim(input:getInputText() or "")
+                    UIManager:close(input)
+                    if title == "" then return end
+                    call(T(_("Making “%1”…"), title), function(cfg)
+                        local fo, err = api.create_folder(cfg, title, "list")
+                        if not fo then return nil, err end
+                        local okadd, aerr = api.add_to_folder(cfg, fo.id, id)
+                        if not okadd then return nil, aerr end
+                        return fo
+                    end, function(fo)
+                        note(fo.title, true, { name = fo.title, id = fo.id, kind = "list", editable = true, count = 1 })
+                    end)
+                end },
+            }},
+        }
+        UIManager:show(input)
+        input:onShowKeyboard()
+    end }}
+    buttons[#buttons + 1] = {{ text = _("Close"), callback = function() UIManager:close(dlg) end }}
+    dlg = ButtonDialog:new{
+        title = #mine > 0 and T(_("Shelves of “%1” on the Library"), shownTitle(b.title and b or { title = f.name }, self:tidy()))
+            or _("No lists or collections of yours are known yet. Make one here, or sync first (a Library with shelf editing marks which ones you can change)."),
+        buttons = buttons,
+    }
+    UIManager:show(dlg)
 end
 
 --- Ask the Library for a file's page count (GET /api/downloads/<id>/reading-info; Library v1.58.0

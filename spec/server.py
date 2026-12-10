@@ -39,6 +39,15 @@ if TGCOLL:
     ADDED += [11, 12]
     FOLDERS[13] = ("Telegram picks", [2, 11, 12])
 ACQ = "http://opds-spec.org/acquisition"
+V213 = "v213" in MODES          # v2.13: devices, queue, settings, change feed, shelves, stats, wishes
+DEV = {"queue": [], "done": [], "stats": [], "settings": {}, "changes": [], "token": 1}
+if V213:
+    # book 5 is sent to the device (into "Reads"), book 1 is to be removed from it
+    DEV["queue"] = [{"id": 1, "action": "send", "download_id": 5, "title": "Loose", "name": "Loose.epub",
+                     "size": 1000, "folder": "Reads", "url": "/opds/files/5/Loose.epub"},
+                    {"id": 2, "action": "remove", "download_id": 1, "title": "Dune", "name": "Dune.epub"}]
+    DEV["settings"] = {"folder_rules": {"Reads": "newest:2"}, "formats": {}, "default_format": None,
+                       "telegram_browse_only": None}
 
 def feed(entries, extra=""):
     return ('<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:calibre="http://calibre.name/metadata"><id>x</id><title>T</title>'
@@ -62,6 +71,8 @@ def book(i):
             extra += '<link rel="http://opds-spec.org/image" href="/covers/1.jpg" type="image/jpeg"/>'
         if i == 3:  # the PDF is listed first; the EPUB is the one taken
             extra += f'<link rel="{ACQ}" href="/opds/files/7/Shared.pdf" type="application/pdf" length="2500"/>'
+    if V213 and i == 2:
+        extra += "<library:display_title>Emma and Company</library:display_title>"
     au = '<author><name>Frank Herbert</name></author>' if i == 1 else '<author><name>Jane Austen</name></author>'
     prog = PROGRESS.get(i)
     lib = f'<library:progress>{prog[0] if prog else 0}</library:progress><library:added>2026-11-0{i}T00:00:00Z</library:added>'
@@ -83,6 +94,10 @@ POS_JSON = {2: '{"cfi": "", "percent": 0.5, "updated_at": 1795600800.0, "source"
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+    def j(self, code, obj):
+        out = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
     def do_PUT(self):
         n = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(n).decode()
@@ -106,6 +121,21 @@ class H(BaseHTTPRequestHandler):
         body = self.rfile.read(n).decode()
         if self.headers.get("Authorization") is None:
             self.send_response(401); self.end_headers(); return
+        if V213 and self.path.startswith(("/api/devices", "/api/folders", "/api/wishes")):
+            d = json.loads(body or "{}"); parts = self.path.split("/")
+            if self.path == "/api/devices":
+                CALLS.append("device " + d.get("key", "") + " " + d.get("client", "")); return self.j(201, {"id": 3, "name": d.get("name")})
+            if self.path.endswith("/done"):
+                DEV["done"].append((int(parts[5]), d.get("ok")))
+                DEV["queue"] = [x for x in DEV["queue"] if x["id"] != int(parts[5])]; return self.j(200, {})
+            if self.path.endswith("/stats"):
+                DEV["stats"].append(d); return self.j(200, {"saved": len(d.get("days", []))})
+            if self.path == "/api/folders":
+                CALLS.append("newfolder " + d["title"] + " " + d["kind"]); return self.j(201, {"id": 20, "title": d["title"]})
+            if self.path.endswith("/books"):
+                CALLS.append("shelf add %s %s" % (parts[3], d["download_id"])); return self.j(201, {})
+            if self.path == "/api/wishes":
+                CALLS.append("wish " + d["title"] + " / " + d.get("author", "")); return self.j(201, {"id": 5, "state": "pending"})
         if self.path.endswith("/highlights"):
             CALLS.append("highlight " + self.path.split("/")[3] + " " + body)
             out = ('{"id": %d, "note": ""}' % (100 + len(CALLS))).encode()
@@ -130,6 +160,8 @@ class H(BaseHTTPRequestHandler):
     def do_DELETE(self):
         n = int(self.headers.get("Content-Length") or 0)
         self.rfile.read(n)
+        if V213 and self.path.startswith("/api/folders/"):
+            CALLS.append("shelf remove %s %s" % (self.path.split("/")[3], self.path.split("/")[5]))
         if self.path.startswith("/api/autofill/watches/"):
             WATCHES.pop(int(self.path.split("/")[4]), None)
         self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"{}")
@@ -148,6 +180,25 @@ class H(BaseHTTPRequestHandler):
         if self.headers.get("Authorization") not in (want, "Bearer tok"):
             self.send_response(401); self.end_headers(); return
         p, _, q = self.path.partition("?")
+        if V213 and p == "/api/devices/3/queue":
+            return self.j(200, {"items": DEV["queue"]})
+        if V213 and p == "/api/devices/3/settings":
+            return self.j(200, DEV["settings"])
+        if V213 and p == "/api/changes":
+            since = q.split("=", 1)[1] if q.startswith("since=") else None
+            changes = DEV["changes"] if since else []
+            if since == "old":
+                self.send_response(410); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"{}"); return
+            DEV["changes"] = [] if since else DEV["changes"]
+            DEV["token"] += 1
+            return self.j(200, {"token": "t%d" % DEV["token"], "changes": changes, "more": False})
+        if V213 and p == "/api/wishes":
+            return self.j(200, {"items": [{"id": 5, "title": t, "author": a, "state": "approved"}
+                                          for t, a in [c[5:].split(" / ") for c in CALLS if c.startswith("wish ")]]})
+        if V213 and p == "/test/dev":
+            return self.j(200, {"done": DEV["done"], "stats": DEV["stats"]})
+        if V213 and p == "/test/change":
+            DEV["changes"].append({"type": q.split("=", 1)[1], "download_id": 1, "folder": "Reads"}); return self.j(200, {})
         if p == "/test/add":
             ADDED.append(6); FOLDERS[11][1].append(6)
             self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers(); return
@@ -237,7 +288,8 @@ class H(BaseHTTPRequestHandler):
         elif p == "/opds/recent":
             body = feed([book(b) for b in ADDED[::-1] + [5, 3, 2, 1]])
         elif p == "/opds/folders":
-            body = feed([f'<entry><title>{n.replace("&", "&amp;")}</title><id>f{i}</id><content type="text">{"Series" if i == 10 else "Collection" if i in (12, 13) else "List"} · {len(ids)} books</content><link rel="subsection" href="/opds/folders/{i}"/></entry>'
+            lf = (lambda i, ids: f'<library:folder id="{i}" kind="{"series" if i == 10 else "list"}" count="{len(ids)}" editable="{"false" if i == 10 else "true"}"/>' if V213 else "")
+            body = feed([f'<entry><title>{n.replace("&", "&amp;")}</title><id>f{i}</id><content type="text">{"Series" if i == 10 else "Collection" if i in (12, 13) else "List"} · {len(ids)} books</content>{lf(i, ids)}<link rel="subsection" href="/opds/folders/{i}"/></entry>'
                          for i, (n, ids) in FOLDERS.items()])
         elif p.startswith("/opds/folders/"):
             i = int(p.rsplit("/", 1)[1]); ids = FOLDERS[i][1]
