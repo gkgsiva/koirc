@@ -130,6 +130,11 @@ function M.folder_kind(content)
     return KINDS[label]
 end
 
+--- The book count of a /opds/folders entry ("List · 5 books" -> 5), or nil.
+function M.folder_count(content)
+    return tonumber(tostring(content or ""):match("·%s*(%d+)"))
+end
+
 function M.crawl(cfg, progress)
     if cfg.only then
         -- one folder (the browser's "Download everything in this folder"): no need to walk the root
@@ -153,7 +158,7 @@ function M.crawl(cfg, progress)
         local l = xml.link(e, "subsection")
         if l then
             local folder = { name = e.title, files = {}, url = util.resolve(folders_url, l.href),
-                             kind = M.folder_kind(e.content) }
+                             kind = M.folder_kind(e.content), count = M.folder_count(e.content) }
             if cfg.skip_folders and cfg.skip_folders[e.title] then
                 folder.skipped = true  -- listed (the browser shows it), not read or downloaded
             else
@@ -205,7 +210,7 @@ end
 --           reading = { [id] = true }, folders = { {name, url} } }.
 function M.build_catalog(cfg, folders, progress)
     local cat = { synced_at = os.time(), books = {}, reading = {}, folders = {} }
-    for _, f in ipairs(folders) do cat.folders[#cat.folders + 1] = { name = f.name, url = f.url, kind = f.kind } end
+    for _, f in ipairs(folders) do cat.folders[#cat.folders + 1] = { name = f.name, url = f.url, kind = f.kind, count = f.count } end
     local summaries = {}
     local function add(list)
         local seen = {}
@@ -260,10 +265,83 @@ function M.read_reading(cfg, progress, cat)
     return out
 end
 
+--- Quick sync's look at the folder list (one request): folders new on the server, or whose
+-- book count changed, are read again and the catalog's book memberships brought up to date;
+-- folders gone from the server are dropped. Folders from catalogs older than the counts are
+-- only read when new. Returns { {name=, files=} } for the folders read (skipped ones: none),
+-- "cancelled", or nil when the list could not be read (the quick sync goes on without it).
+function M.refresh_folders(cfg, cat, progress)
+    if progress and progress("Looking for new folders") == false then return "cancelled" end
+    local url = cfg.server .. "/opds/folders"
+    local ff = fetch_feed(cfg, url)
+    if not ff then return nil end
+    local old = {}
+    for _, f in ipairs(cat.folders or {}) do old[f.name] = f end
+    local list, seen, read = {}, {}, {}
+    for _, e in ipairs(ff.entries) do
+        local l = xml.link(e, "subsection")
+        if l and e.title and e.title ~= "" and not seen[e.title] then
+            seen[e.title] = true
+            local f = { name = e.title, url = util.resolve(url, l.href), kind = M.folder_kind(e.content),
+                        count = M.folder_count(e.content) }
+            local was = old[f.name]
+            list[#list + 1] = f
+            local changed = not was or (was.count ~= nil and was.count ~= f.count)
+            if changed and not (cfg.skip_folders and cfg.skip_folders[f.name]) then read[#read + 1] = f end
+        end
+    end
+    if #list == 0 and #(cat.folders or {}) > 0 then return nil end  -- odd answer: keep what we have
+    local index = {}
+    for i, b in ipairs(cat.books or {}) do index[b.id] = i end
+    local out = {}
+    for _, f in ipairs(read) do
+        local folder, ferr = read_folder(cfg, { name = f.name, url = f.url, files = {} }, progress)
+        if not folder then
+            if ferr == "cancelled" then return "cancelled" end
+            f.count = (old[f.name] or {}).count  -- read again next time
+        else
+            local inside = {}
+            for _, it in ipairs(folder.entries or {}) do
+                local e = it.entry
+                local id = e.id ~= "" and e.id or e.title
+                inside[id] = true
+                if not index[id] then
+                    local b = M.entry_book(cfg, it.page, e)
+                    if b then cat.books[#cat.books + 1] = b index[id] = #cat.books end
+                end
+            end
+            for _, b in ipairs(cat.books) do
+                b.folders = b.folders or {}
+                local at
+                for i, n in ipairs(b.folders) do if n == f.name then at = i break end end
+                if inside[b.id] and not at then
+                    b.folders[#b.folders + 1] = f.name
+                elseif at and not inside[b.id] then
+                    table.remove(b.folders, at)
+                end
+            end
+            out[#out + 1] = { name = f.name, files = folder.files }
+        end
+    end
+    -- folders no longer on the server: out of the catalog and out of its books
+    for name in pairs(old) do
+        if not seen[name] then
+            for _, b in ipairs(cat.books or {}) do
+                for i = #(b.folders or {}), 1, -1 do
+                    if b.folders[i] == name then table.remove(b.folders, i) end
+                end
+            end
+        end
+    end
+    cat.folders = list
+    return out
+end
+
 --- Quick sync: only the books added (or given a new file) since the last sync, found at the
 -- top of /opds/recent. Updates the saved catalog in place and returns folders for M.plan,
--- or nil when a full sync is needed (no catalog yet). Books moved between folders without a
--- new file, and books removed from the server, are only seen by a full sync.
+-- or nil when a full sync is needed (no catalog yet). Folders new on the server or whose book
+-- count changed are read again (M.refresh_folders); books swapped between folders with no
+-- count change, and books removed from the server, are only seen by a full sync.
 function M.quick_crawl(cfg, progress)
     local cat = cfg.catalog_path and util.load_table(cfg.catalog_path)
     if not (cat and cat.books and cat.newest and cat.newest ~= "") then return nil end
@@ -303,7 +381,15 @@ function M.quick_crawl(cfg, progress)
             end
         end
     end
-    -- keep folder names known to the catalog (new folders show after the next full sync)
+    -- folders, lists and collections made or changed on the server since the last sync (a
+    -- collection made in the web app holds books that are not new, so /opds/recent misses them)
+    local changed = M.refresh_folders(cfg, cat, progress)
+    if changed == "cancelled" then return nil, "cancelled" end
+    for _, ch in ipairs(type(changed) == "table" and changed or {}) do
+        if not by_folder[ch.name] then order[#order + 1] = ch.name end
+        by_folder[ch.name] = ch.files  -- every file of the folder (new books' files among them)
+    end
+    -- keep folder names known to the catalog
     local known = {}
     for _, f in ipairs(cat.folders or {}) do known[f.name] = true end
     for _, fname in ipairs(order) do

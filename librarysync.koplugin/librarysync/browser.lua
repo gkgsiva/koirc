@@ -993,6 +993,8 @@ function Browser:downloadNow(item, dir, open_after, asked)
                     pcall(ondemand.tidy_up, cfg, self:catalog(), self:loadState(), { [file.key] = true })
                 end
                 if open_after then
+                    -- a ☁ placeholder in a collection becomes this file (same place)
+                    if self.plugin.cloudChanged then pcall(self.plugin.cloudChanged, self.plugin) end
                     self:close()
                     self.plugin:openFile(p)
                     return
@@ -1285,6 +1287,8 @@ function Browser:removeDownload(item, path, noconfirm)
     local function remove()
         local extras = require("librarysync/extras")
         local names = extras.remove_books(cfg, { { key = f.key, paths = paths, size = size, file = f, title = title } }, "manual")
+        -- a browse-only book in a collection goes back to its ☁ placeholder
+        if self.plugin.cloudChanged then pcall(self.plugin.cloudChanged, self.plugin) end
         self:refresh()
         pcall(function()
             local FileManager = require("apps/filemanager/filemanager")

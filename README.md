@@ -76,8 +76,10 @@ synced `Library` folder is also available offline.
 ## More settings
 
 * **Quick sync (only new books)**: asks only for the books added since the last sync (the top of
-  *Recently added*), so it finishes in a few seconds. A full sync now and then still catches books
-  moved between folders or removed from the server.
+  *Recently added*), so it finishes in a few seconds. It also looks at the folder list, so a new
+  collection, list or folder made in the web app (or one whose book count changed) is read and its books
+  come along, and it shows up in KOReader's collections (v2.10.1). A full sync now and then still catches
+  books swapped between folders without a count change, or removed from the server.
 * **Sync automatically**: *off*, *when Wi-Fi connects* (a quick sync, at most once an hour) or *once a
   day* (a full sync when Wi-Fi is on and the last sync is a day old). It runs in the background, only
   shows a short note when books arrive, and never turns Wi-Fi on by itself.
@@ -137,6 +139,12 @@ synced `Library` folder is also available offline.
   device, updated after each sync (and with *Update KOReader collections now*). Read them in KOReader's
   Collections (in ZenOS: the Collections tab). Books you add to these collections yourself are kept;
   collections you made are never touched.
+  Browse-only books (☁, such as Telegram files and PDFs) that are not downloaded are in the collections
+  too, as ☁ placeholders (v2.11): tap one to download and open it (it asks first, and a stopped download
+  continues). The book then takes the placeholder's place. Long-press a downloaded one and choose
+  **Remove download (keep ☁)** to delete the file; the placeholder comes back. Placeholders are tiny
+  files in `koreader/settings/librarysync-cloud/`, never in your Library folders. With *Files from
+  Telegram channels* off, those books sync as normal books instead.
 * **Remove books deleted on the server**: lists the books this plugin downloaded that the server no
   longer has in that place (removed from the server or from that folder, as of the last sync) and
   deletes them after you confirm. Files you added yourself are never touched.

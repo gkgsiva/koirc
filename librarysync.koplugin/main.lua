@@ -19,7 +19,7 @@ local dlog = require("librarysync/debuglog")
 local progressmod = require("librarysync/progress")
 local conflicts = require("librarysync/conflicts")
 
-local VERSION = "2.10"
+local VERSION = "2.11"
 
 -- The running background sync. Module-level, so it survives the switch between the file
 -- browser's and the reader's plugin instances.
@@ -41,6 +41,8 @@ local LibrarySync = WidgetContainer:extend{
 
 -- v2.7 screens: progress conflicts, wishlist, kept offline, time left, update notice
 require("librarysync/screens")(LibrarySync, { Job = Job, notify = notify, version = VERSION })
+-- v2.11: browse-only (☁) books as placeholders in the mirrored collections
+require("librarysync/cloud")(LibrarySync, { Job = Job })
 
 local function defaultBase()
     -- Kindle: top-level "Library" folder on the user store.
@@ -69,6 +71,7 @@ function LibrarySync:init()
         category = "none", event = "LibrarySyncStatus", title = _("Library sync: show sync status"), general = true,
     })
     self.ui.menu:registerToMainMenu(self)
+    pcall(self.installCloud, self)
     -- Automatic sync: check soon after start, then every hour (and on Wi-Fi / resume events).
     self.auto_timer = function()
         self:autoCheck()
@@ -90,6 +93,7 @@ function LibrarySync:onLibraryStats() self:showStats() return true end
 
 function LibrarySync:onCloseWidget()
     if self.auto_timer then UIManager:unschedule(self.auto_timer) end
+    if Job.plugin == self then Job.plugin = nil end  -- the next instance (file browser or reader) takes over
 end
 
 local AUTO_LABELS = { off = _("off"), wifi = _("when Wi-Fi connects"), daily = _("once a day") }
@@ -1034,6 +1038,8 @@ function LibrarySync:config()
         ondemand_path = self:dataPath("ondemand"),
         ondemand_formats = self:get("ondemand_formats", { pdf = true }),
         ondemand_telegram = self:get("ondemand_telegram", true),
+        cloud_dir = self:cloudDir(),
+        tidy_titles = self:get("tidy_titles", true),
         ondemand_cache_path = self:dataPath("ondemand_cache"),
         ondemand_keep = self:get("ondemand_keep", 0),
         ondemand_remove_days = self:get("ondemand_remove_days", 0),
@@ -1130,7 +1136,7 @@ function LibrarySync:addToMainMenu(menu_items)
               help_text = _("Runs right away, whatever the battery and charger rules say (they only hold automatic syncs)."),
               callback = function() self:syncNow() end },
             { text = _("Quick sync (only new books)"),
-              help_text = _("Only asks for the books added since the last sync. Run a full sync now and then to catch books moved between folders or removed."),
+              help_text = _("Only asks for the books added since the last sync, and reads again any collection, list or folder that is new or changed on the server. Run a full sync now and then to catch books removed from the server."),
               callback = function()
                   local cfg = self:checkReady()
                   if cfg then cfg.quick = true self:runSync(cfg) end
@@ -1284,7 +1290,7 @@ function LibrarySync:addToMainMenu(menu_items)
               end },
             { text_func = function() return T(_("KOReader collections from the Library: %1"), COLL_LABELS[self:get("collections", "off")] or _("off")) end,
               keep_menu_open = true,
-              help_text = _("Each Library shelf (lists, collections, your folders) and/or series becomes a KOReader collection with the books you have on the device, updated after each sync. Books you add to them yourself are kept."),
+              help_text = _("Each Library shelf (lists, collections, your folders) and/or series becomes a KOReader collection with the books you have on the device, updated after each sync. Browse-only books (☁, such as Telegram files) that are not downloaded show as ☁ placeholders: tap one to download and open it. Books you add to them yourself are kept."),
               callback = function(tm)
                   self:set("collections", COLL_NEXT[self:get("collections", "off")] or "off")
                   if tm and tm.updateItems then tm:updateItems() end
