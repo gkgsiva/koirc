@@ -180,7 +180,42 @@ local ok, err = pcall(function()
     local nb = #tv.buttons_table
     eq(tv.buttons_table[nb][2].text, "Open")
     eq(tv.buttons_table[nb - 1][1].text, "Keep offline")
-    eq(nb, 2, "on the device, no cover in this feed: no Cover / Page count row")
+    eq(nb, 3, "on the device, no cover in this feed: only Shelves on the top row (v2.13)")
+    eq(#tv.buttons_table[1], 1) eq(tv.buttons_table[1][1].text, "Shelves…")
+    -- v2.13 shelves: tick a list the Library lets you edit; the catalog follows
+    do
+        local cpath = p:config().catalog_path
+        local cat0 = dofile(cpath)
+        for _i, fo in ipairs(cat0.folders) do if fo.name == "Reads" then fo.id, fo.editable = 11, true end end
+        require("librarysync/util").save_table(cpath, cat0)
+        local did = {}
+        local real_api = require("librarysync/libapi")
+        package.loaded["librarysync/libapi"] = setmetatable({
+            add_to_folder = function(_c, fid, bid) did[#did + 1] = "add " .. fid .. " " .. bid return {} end,
+            remove_from_folder = function(_c, fid, bid) did[#did + 1] = "remove " .. fid .. " " .. bid return {} end,
+        }, { __index = real_api })
+        tv.buttons_table[1][1].callback()
+        local sd = last("ButtonDialog")
+        local tick
+        for _i, row in ipairs(sd.buttons) do if row[1].text == "☐ Reads" then tick = row[1] end end
+        assert(tick, "Reads offered, not ticked")
+        tick.callback()
+        eq(did[1], "add 11 1")
+        local now = dofile(cpath)
+        local dune
+        for _i, b in ipairs(now.books) do if b.title == "Dune.epub" then dune = b end end
+        local inreads = false
+        for _i, n in ipairs(dune.folders) do if n == "Reads" then inreads = true end end
+        assert(inreads, "catalog: Dune is on Reads now")
+        local sd2 = last("ButtonDialog")
+        local untick
+        for _i, row in ipairs(sd2.buttons) do if row[1].text == "☑ Reads" then untick = row[1] end end
+        assert(untick, "shown ticked") untick.callback()
+        eq(did[2], "remove 11 1")
+        package.loaded["librarysync/libapi"] = real_api
+        sd = last("ButtonDialog")
+        for _i, row in ipairs(sd.buttons) do if row[1].text == "Close" then row[1].callback() end end
+    end
     m.close_callback()
 
     -- v2.8 browse only: mark a book, remove its download, then one tap downloads and opens it
@@ -763,7 +798,7 @@ local ok, err = pcall(function()
     assert(last("InfoMessage").text:find(dpath, 1, true), last("InfoMessage").text)
     local rep = io.open(dpath, "rb"):read("*a")
     assert(rep:find("== State ==", 1, true) and rep:find("progress conflicts:", 1, true), rep)
-    assert(rep:find("Plugin version: 2.12", 1, true) and rep:find("last crash line", 1, true)
+    assert(rep:find("Plugin version: 2.13", 1, true) and rep:find("last crash line", 1, true)
         and rep:find("health: GET", 1, true), rep)
     assert(not rep:find("sekrit") and not rep:find('"pw"', 1, true) and rep:find("password = (set, hidden)", 1, true), rep)
 

@@ -376,6 +376,11 @@ M.FEATURES = {
     { route = "/api/v1/downloads/<int:download_id>/highlights", name = "Highlights and notes" },
     { route = "/api/v1/downloads/<int:download_id>/next", name = "Next in series" },
     { route = "/api/v1/autofill/watches", name = "Wishlist (the Library's Auto download lists)" },
+    -- v2.13 (prompts/library-management-improvements.md)
+    { route = "/api/v1/devices", name = "Devices page: send to / remove from this device, settings, reading stats", optional = true },
+    { route = "/api/v1/changes", name = "Change feed (quick syncs see removals and moves)", optional = true },
+    { route = "/api/v1/folders", name = "Shelf editing from this device", optional = true },
+    { route = "/api/v1/wishes", name = "Wishes from accounts that are not admins", optional = true },
 }
 
 local function get_body(cfg, url)
@@ -474,8 +479,11 @@ function M.health(cfg)
         add(true, "Library server version " .. (version or "?") .. ".")
         local missing = {}
         for _, f in ipairs(M.FEATURES) do
-            if v:find('"' .. f.route .. '"', 1, true) then
+            if v:find('"' .. f.route, 1, true) then  -- the route itself, or one under it
                 add(true, f.name .. ": supported.")
+            elseif f.optional then
+                -- new in v2.13: a Library update adds them; everything else works without
+                add(nil, f.name .. ": not on this Library yet (it needs the update for plugin v2.13).")
             else
                 missing[#missing + 1] = f.name
                 add(false, f.name .. ": not on this server" .. (f.since and (" (needs Library " .. f.since .. " or newer)") or "") .. ".")
@@ -484,7 +492,9 @@ function M.health(cfg)
         local scode = get_body(cfg, cfg.server .. "/opds/search?q=a")
         if scode == 200 then add(true, "Search on the server: supported.")
         else add(false, "Search on the server: not on this server.") missing[#missing + 1] = "search" end
-        add(nil, "Reading stats stay on this device: the Library has no place for them yet.")
+        if not v:find('"/api/v1/devices', 1, true) then
+            add(nil, "Reading stats stay on this device: the Library has no place for them yet.")
+        end
         return lines, #missing == 0 and "all good" or (#missing .. " missing")
     elseif not opds_only then
         add(false, "The server does not say its version (no /api/v1): it is older than this plugin expects. Syncing books works; update the Library for progress, statuses and notes.")

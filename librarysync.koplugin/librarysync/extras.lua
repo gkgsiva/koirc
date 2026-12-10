@@ -169,11 +169,11 @@ local function send(cfg, method, url, body)
     return (cfg.send or httpmod.send)(method, url, cfg.headers, body)
 end
 
--- Ours -> the Library's status call (PUT /api/downloads/<id>/status). The Library has no
--- On hold, so "paused" stays on this device.
-M.TO_SERVER = { reading = "reading", read = "finished", dnf = "dnf" }
+-- Ours -> the Library's status call (PUT /api/downloads/<id>/status). On hold ("paused") is sent
+-- since v2.13; a Library that refuses it (400) keeps it off, and On hold stays on this device.
+M.TO_SERVER = { reading = "reading", read = "finished", dnf = "dnf", paused = "paused" }
 -- The Library's reading_status element -> ours (want_to_read has no KOReader status).
-M.FROM_SERVER_STATUS = { reading = "reading", finished = "read", dnf = "dnf" }
+M.FROM_SERVER_STATUS = { reading = "reading", finished = "read", dnf = "dnf", paused = "paused" }
 
 --- A rating the Library takes: 0.5 to 5 in half steps.
 function M.half_rating(r)
@@ -201,31 +201,41 @@ function M.push_status(cfg, progress)
         local id = download_id(key)
         local status_changed = s.status and s.status ~= s.sent_status
         local rating_changed = s.rating and s.rating ~= s.sent_rating
+        -- v2.13: the review goes too (an older Library ignores it); "" clears it there
+        local review_changed = (s.review or "") ~= (s.sent_review or "")
         local server_status = status_changed and M.TO_SERVER[s.status] or nil
         local server_rating = rating_changed and M.half_rating(s.rating) or nil
-        if id and (status_changed or rating_changed) and not server_status and not server_rating then
-            -- nothing the Library can take (On hold): kept on this device only
-            done[key] = { status = s.status, rating = s.rating }
-        elseif id and (server_status or server_rating) and not unsupported then
+        if id and (status_changed or rating_changed or review_changed) and not server_status and not server_rating
+           and not review_changed then
+            -- nothing the Library can take: kept on this device only
+            done[key] = { status = s.status, rating = s.rating, review = s.review }
+        elseif id and (server_status or server_rating or review_changed) and not unsupported then
             if progress and progress("Sending reading status") == false then break end
             local body = {}
             if server_status then body.status = server_status end
             if server_rating then body.rating = server_rating end
+            if review_changed then body.review = s.review or "" end
             if server_status == "finished" and s.finished_at then body.finished_at = iso(s.finished_at) end
             local url = cfg.server .. "/api/downloads/" .. id
             local code, resp = send(cfg, "PUT", url .. "/status", util.json_object(body))
+            if code == 400 and body.status == "paused" then
+                -- a Library without On hold: the rest still goes, On hold stays here
+                body.status = nil
+                if next(body) then code, resp = send(cfg, "PUT", url .. "/status", util.json_object(body))
+                else code = 200 end
+            end
             if code == 200 or code == 201 or code == 204 then
-                done[key] = { status = s.status, rating = s.rating }
+                done[key] = { status = s.status, rating = s.rating, review = s.review }
                 sent = sent + 1
             elseif code == 404 or code == 405 or code == 501 then
                 local pcode = code == 404 and send(cfg, "GET", url .. "/position", "") or nil
                 if pcode == 404 or (code == 404 and tostring(resp or ""):find('"error"', 1, true)) then
-                    done[key] = { status = s.status, rating = s.rating }  -- the book is gone from the server
+                    done[key] = { status = s.status, rating = s.rating, review = s.review }  -- the book is gone from the server
                 else
                     unsupported = true
                 end
             elseif code == 400 then
-                done[key] = { status = s.status, rating = s.rating }  -- refused: sending it again will not help
+                done[key] = { status = s.status, rating = s.rating, review = s.review }  -- refused: sending it again will not help
             elseif code == 401 or code == 403 or not code then
                 break
             end
@@ -241,6 +251,7 @@ function M.push_status(cfg, progress)
         if s then
             if s.status == d.status then s.sent_status = d.status end
             if not d.partial and s.rating == d.rating then s.sent_rating = d.rating end
+            if not d.partial and (s.review or "") == (d.review or "") then s.sent_review = d.review end
         end
     end
     util.save_table(cfg.status_path, now)
