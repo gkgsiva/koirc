@@ -3,8 +3,33 @@ local M = {}
 function M.trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
 
 --- Make a string safe as one file or folder name (FAT/Kindle friendly).
+--- s with every byte that is not part of a whole UTF-8 character removed (a half letter left by
+-- an older cut, v2.13.1: the Kindle refuses such file names with "Invalid argument").
+function M.valid_utf8(s)
+    s = tostring(s or "")
+    local out, i, n = {}, 1, #s
+    while i <= n do
+        local c = s:byte(i)
+        local need = c < 0x80 and 1 or (c >= 0xC2 and c < 0xE0) and 2 or (c >= 0xE0 and c < 0xF0) and 3
+            or (c >= 0xF0 and c < 0xF5) and 4 or 0
+        local ok = need > 0 and i + need - 1 <= n
+        for k = 1, need - 1 do
+            if not ok then break end
+            local cb = s:byte(i + k)
+            ok = cb >= 0x80 and cb < 0xC0
+        end
+        if ok then
+            out[#out + 1] = s:sub(i, i + need - 1)
+            i = i + need
+        else
+            i = i + 1
+        end
+    end
+    return table.concat(out)
+end
+
 function M.safe_name(s, fallback)
-    s = tostring(s or ""):gsub("[%c/\\:*?\"<>|]", "_")
+    s = M.valid_utf8(s):gsub("[%c/\\:*?\"<>|]", "_")
     s = M.trim(s):gsub("^%.+", ""):gsub("[%. ]+$", "")
     if #s > 120 then
         -- cut at a whole character: a half character makes the name invalid UTF-8, which the

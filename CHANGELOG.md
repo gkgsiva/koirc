@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.13.2 (2026-12-11)
+
+* **Fixed: tapping some ☁ Tamil books failed with "cannot write … Invalid argument".** The on-device
+  catalog still held file names that older versions had cut in the middle of a letter. Download paths
+  now drop any half letter, so these books download without waiting for a full sync.
+* **Fixed: a few ☁ books with long titles were missing from KOReader collections.** When a placeholder's
+  name changed (as it did for long Tamil titles in v2.13.1), cleaning up the old one also deleted the new
+  one. The book's folder is now kept.
+
 ## v2.13.1 (2026-12-11)
 
 * **Fixed: KOReader crashed when updating KOReader collections from the Library** (with collections set
