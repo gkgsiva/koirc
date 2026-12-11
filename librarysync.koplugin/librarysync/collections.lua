@@ -215,9 +215,13 @@ function M.apply(rc, desired, names, managed, alts)
                     for _, a in ipairs(alts[p] or {}) do
                         if a ~= p and old[a] and not wanted[a] and rc.has(name, a) then from = a break end
                     end
-                    if from and rc.replace then rc.replace(name, from, p) else rc.add(name, p) end
-                    note(name, "added")
-                    mine[p] = true
+                    local ok
+                    if from and rc.replace then ok = rc.replace(name, from, p) else ok = rc.add(name, p) end
+                    -- false: the file is not there (a placeholder that could not be written)
+                    if ok ~= false then
+                        note(name, "added")
+                        mine[p] = true
+                    end
                 elseif old[p] then
                     mine[p] = true
                 end
@@ -301,7 +305,17 @@ function M.adapter(RC)
             local c = RC.coll[name]
             return c ~= nil and (c[p] ~= nil or c[real(p)] ~= nil)
         end,
-        add = function(name, p) RC:addItem(real(p), name) end,
+        -- KOReader's addItem crashes on a file that is not there (v2.13.1): skip it instead
+        add = function(name, p)
+            local r = real(p)
+            local lok, lfs = pcall(require, "libs/libkoreader-lfs")
+            local attr = lok and r and lfs.attributes(r) or nil
+            if lok and (type(attr) == "table" and attr.mode or attr) ~= "file" then
+                pcall(function() require("librarysync/debuglog").write("collections: skipped missing file", p) end)
+                return false
+            end
+            RC:addItem(r, name, type(attr) == "table" and attr or nil)
+        end,
         -- keep the entry's position (order): a placeholder becomes its downloaded file, or back
         replace = function(name, from, to)
             local c = RC.coll[name]
@@ -310,7 +324,9 @@ function M.adapter(RC)
             local lok, lfs = pcall(require, "libs/libkoreader-lfs")
             local r = real(to)
             local attr = lok and lfs.attributes(r) or nil
-            if not (item and attr) then RC:addItem(r, name) return end
+            if lok and (type(attr) == "table" and attr.mode or attr) ~= "file" then return false end
+            if type(attr) ~= "table" then attr = nil end
+            if not item then RC:addItem(r, name, attr) return end
             c[k] = nil
             c[r] = { file = r, text = (r:gsub(".*/", "")), order = item.order, attr = attr }
         end,
@@ -369,8 +385,9 @@ function M.write_stubs(cloud_dir, stubs, hooks)
         local new = not util.file_size(p)
         if new then
             util.mkdirs((p:gsub("/[^/]*$", "")))
-            local f = io.open(p, "wb")
-            if f then f:write(M.stub_html(info)) f:close() end
+            local f, err = io.open(p, "wb")
+            if f then f:write(M.stub_html(info)) f:close()
+            else pcall(function() require("librarysync/debuglog").write("collections: could not write placeholder", p, err) end) end
         end
         if info.cover and hooks.cover and (new or (old[p] or {}).cover ~= info.cover) and util.file_size(info.cover) then
             pcall(hooks.cover, p, info.cover)

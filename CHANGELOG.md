@@ -1,5 +1,19 @@
 # Changelog
 
+## v2.13.1 (2026-12-11)
+
+* **Fixed: KOReader crashed when updating KOReader collections from the Library** (with collections set
+  to shelves or both). A ☁ placeholder that could not be written was handed to KOReader's collections,
+  which crash on a file that is not there. Such an entry is now skipped (and noted in the debug log)
+  and tried again at the next update.
+* **KOReader collections now mirror only the Library's own shelves** (lists, collections, your folders).
+  Series are no longer turned into collections. The setting is now simply on or off. If it was set to
+  "series" or "shelves and series", it becomes on, and the series collections the plugin made earlier are
+  removed shortly after KOReader starts. Books you added to them yourself are kept.
+* **Fixed: long Tamil (and other non-Latin) titles made file names the Kindle refuses.** Names longer than
+  120 bytes were cut in the middle of a letter. They are now cut between whole letters, so those books'
+  placeholders and downloads get valid names.
+
 ## v2.13 (2026-12-10)
 
 Library management from the web and the device. Most of this needs a Library update (described in the

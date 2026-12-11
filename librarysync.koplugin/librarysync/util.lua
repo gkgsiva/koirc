@@ -7,10 +7,21 @@ function M.safe_name(s, fallback)
     s = tostring(s or ""):gsub("[%c/\\:*?\"<>|]", "_")
     s = M.trim(s):gsub("^%.+", ""):gsub("[%. ]+$", "")
     if #s > 120 then
+        -- cut at a whole character: a half character makes the name invalid UTF-8, which the
+        -- Kindle's file system refuses (v2.13.1: Tamil titles are 3 bytes a letter)
+        local function cut(t, n)
+            t = t:sub(1, n)
+            local i = #t
+            while i > 0 and t:byte(i) >= 0x80 and t:byte(i) < 0xC0 do i = i - 1 end
+            if i > 0 and t:byte(i) >= 0xC0 then
+                local lead = t:byte(i)
+                local need = lead >= 0xF0 and 4 or lead >= 0xE0 and 3 or 2
+                if #t - i + 1 < need then t = t:sub(1, i - 1) end
+            end
+            return (M.trim(t):gsub("[%. ]+$", ""))
+        end
         local ext = s:match("(%.[%w]+)$")
-        if ext and #ext <= 8 then s = s:sub(1, 120 - #ext) .. ext else s = s:sub(1, 120) end
-        -- do not cut in the middle of a UTF-8 sequence
-        while #s > 0 and s:byte(#s) >= 0x80 and s:byte(#s) < 0xC0 do s = s:sub(1, -2) end
+        if ext and #ext <= 8 then s = cut(s:sub(1, -#ext - 1), 120 - #ext) .. ext else s = cut(s, 120) end
     end
     if s == "" then return fallback or "_" end
     return s

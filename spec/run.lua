@@ -432,6 +432,48 @@ test("collections: shelves and series mirrored, only ours removed", function()
     eq(groups[1].books[1].title, "One", "series in order")
 end)
 
+test("v2.13.1: long Tamil names stay valid UTF-8; a missing file never reaches KOReader's addItem", function()
+    local name = util.safe_name(string.rep("சாண்டில்யன் ", 20) .. ".epub")
+    assert(#name <= 120, "short enough")
+    -- every character whole: lead byte followed by the right number of continuation bytes
+    local i = 1
+    while i <= #name do
+        local b = name:byte(i)
+        local n = b < 0x80 and 1 or b >= 0xF0 and 4 or b >= 0xE0 and 3 or b >= 0xC0 and 2 or 0
+        assert(n > 0, "no stray continuation byte at " .. i)
+        for k = 1, n - 1 do
+            local cb = name:byte(i + k)
+            assert(cb and cb >= 0x80 and cb < 0xC0, "character cut at " .. i)
+        end
+        i = i + n
+    end
+    for n = 38, 45 do  -- every cut point: 3-byte letters, with and without an extension
+        eq(#util.safe_name(string.rep("த", n)) % 3, 0, "whole letters only")
+        eq(#util.safe_name(string.rep("த", n) .. ".epub") % 3, 5 % 3, "whole letters + .epub")
+    end
+    -- KOReader's ReadCollection:addItem indexes nil when the file is not there
+    local coll = require("librarysync/collections")
+    local had = package.loaded["libs/libkoreader-lfs"]
+    package.loaded["libs/libkoreader-lfs"] = { attributes = function(p)
+        local f = io.open(p, "rb") if f then f:close() return { mode = "file" } end end }
+    local RC = { coll = { Shelf = {} } }
+    function RC:addItem(file, cname)
+        local f = io.open(file, "rb")
+        local item = f and { file = file } or nil
+        if f then f:close() end
+        self.coll[cname][item.file] = item  -- crashes like KOReader on a missing file
+    end
+    local rc = coll.adapter(RC)
+    local here = tmp .. "/here.epub"
+    writeFile(here, "x")
+    local managed, changed = coll.apply(rc, { Shelf = { here, tmp .. "/gone ☁.html" } }, { "Shelf" }, {})
+    package.loaded["libs/libkoreader-lfs"] = had
+    assert(RC.coll.Shelf[here], "the file that is there is added")
+    eq(RC.coll.Shelf[tmp .. "/gone ☁.html"], nil)
+    assert(managed.Shelf[here] and not managed.Shelf[tmp .. "/gone ☁.html"], "a skipped one is tried again next time")
+    assert(changed and changed.Shelf)
+end)
+
 test("v2.11 browse-only books in collections: ☁ placeholders, download in place, remove keeps ☁", function()
     local coll = require("librarysync/collections")
     local extras = require("librarysync/extras")

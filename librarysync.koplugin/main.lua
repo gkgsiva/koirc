@@ -19,7 +19,7 @@ local dlog = require("librarysync/debuglog")
 local progressmod = require("librarysync/progress")
 local conflicts = require("librarysync/conflicts")
 
-local VERSION = "2.13"
+local VERSION = "2.13.1"
 
 -- The running background sync. Module-level, so it survives the switch between the file
 -- browser's and the reader's plugin instances.
@@ -78,6 +78,11 @@ function LibrarySync:init()
         UIManager:scheduleIn(3600, self.auto_timer)
     end
     UIManager:scheduleIn(15, self.auto_timer)
+    -- v2.13.1: series collections are no longer made; remove the ones made before, once
+    local old_mode = self:get("collections", "off")
+    if (old_mode == "series" or old_mode == "both") and self.ui.file_chooser then
+        UIManager:scheduleIn(5, function() pcall(self.updateCollections, self, true) end)
+    end
     -- Once per KOReader launch, open the catalog over the file manager.
     if self.ui.file_chooser and self:get("open_on_start", false) and not LibrarySync.started then
         LibrarySync.started = true
@@ -102,8 +107,10 @@ local MIN_FREE = { 50, 100, 250, 500, 1000 }
 local PREVIEW = { 10, 25, 50, 1, 0 }
 local JUMP_LABELS = { ask = _("ask"), always = _("always"), never = _("never") }
 local JUMP_NEXT = { ask = "always", always = "never", never = "ask" }
-local COLL_LABELS = { off = _("off"), shelves = _("shelves"), series = _("series"), both = _("shelves and series") }
-local COLL_NEXT = { off = "shelves", shelves = "series", series = "both", both = "off" }
+-- v2.13.1: only the Library's own shelves are mirrored (Siva: no extra collections). The old
+-- "series" and "both" choices read as "shelves"; the series collections made before are removed.
+local COLL_LABELS = { off = _("off"), shelves = _("on") }
+local COLL_NEXT = { off = "shelves", shelves = "off" }
 local BUDGETS = { 0, 1, 2, 4, 8, 16 }          -- GB
 local REMOVE_DAYS = { 0, 1, 7, 14, 30, 90 }
 local FORMATS = { "epub", "kepub", "azw3", "mobi", "pdf", "all" }
@@ -1062,7 +1069,7 @@ function LibrarySync:baseConfig()
         ondemand_telegram = self:get("ondemand_telegram", true),
         cloud_dir = self:cloudDir(),
         -- the sync fetches covers for the ☁ placeholders of mirrored collections (v2.12)
-        collections_mode = self:get("collections", "off"),
+        collections_mode = self:collectionsMode(),
         tidy_titles = self:get("tidy_titles", true),
         ondemand_cache_path = self:dataPath("ondemand_cache"),
         ondemand_keep = self:get("ondemand_keep", 0),
@@ -1320,7 +1327,7 @@ function LibrarySync:addToMainMenu(menu_items)
               end },
             { text_func = function() return T(_("KOReader collections from the Library: %1"), COLL_LABELS[self:get("collections", "off")] or _("off")) end,
               keep_menu_open = true,
-              help_text = _("Each Library shelf (lists, collections, your folders) and/or series becomes a KOReader collection with the books you have on the device, updated after each sync. Browse-only books (☁, such as Telegram files) that are not downloaded show as ☁ placeholders: tap one to download and open it. Books you add to them yourself are kept."),
+              help_text = _("Each Library shelf (lists, collections, your folders) becomes a KOReader collection with the books you have on the device, updated after each sync. Browse-only books (☁, such as Telegram files) that are not downloaded show as ☁ placeholders: tap one to download and open it. Books you add to them yourself are kept."),
               callback = function(tm)
                   self:set("collections", COLL_NEXT[self:get("collections", "off")] or "off")
                   if tm and tm.updateItems then tm:updateItems() end
@@ -1771,11 +1778,21 @@ function LibrarySync:showPreview(cfg)
 end
 
 
---- Mirror the Library's shelves and/or series as KOReader collections (or remove ours: "off").
 -- quiet: just do it and return the number changed.
+--- The KOReader collections mode: "off" or "shelves" (an old "series" or "both" becomes "shelves").
+function LibrarySync:collectionsMode()
+    local m = self:get("collections", "off")
+    if m == "series" or m == "both" then
+        m = "shelves"
+        self:set("collections", m)
+    end
+    return m
+end
+
+--- Mirror the Library's shelves as KOReader collections (or remove ours: "off").
 function LibrarySync:updateCollections(quiet)
     local coll = require("librarysync/collections")
-    local mode = self:get("collections", "off")
+    local mode = self:collectionsMode()
     local n, details, names = coll.mirror(self:config(), mode, self:dataPath("collections"))
     if not quiet then
         if not n then

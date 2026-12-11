@@ -527,9 +527,22 @@ local ok, err = pcall(function()
     eq(p:get("collections"), "shelves")
     assert(RC.coll.Reads and next(RC.coll.Reads), "Reads shelf has books")
     eq(RC.coll["Sci/Fi: Classics"], nil, "series folder is not a shelf")
-    it2.callback()  -- series
-    assert(RC.coll["Dune Saga"] and next(RC.coll["Dune Saga"]), "series collection")
-    eq(RC.coll.Reads, nil, "shelf removed when switched to series")
+    eq(RC.coll["Dune Saga"], nil, "no series collections (v2.13.1)")
+    -- v2.13.1: an old "both" made series collections; now only the Library's shelves stay
+    local collmod = require("librarysync/collections")
+    p:set("collections", "both")
+    collmod.mirror(p:config(), "both", p:dataPath("collections"))
+    eq(p:get("collections"), "shelves", "old both reads as shelves")
+    collmod.mirror(p:config(), "both", p:dataPath("collections"))  -- as v2.13 would have
+    assert(RC.coll["Dune Saga"] and next(RC.coll["Dune Saga"]), "series collection made before")
+    p:set("collections", "both")
+    p:updateCollections(true)
+    eq(p:get("collections"), "shelves")
+    eq(RC.coll["Dune Saga"], nil, "old series collection removed")
+    assert(RC.coll.Reads and next(RC.coll.Reads), "shelf kept")
+    it2.callback()  -- shelves -> off
+    eq(p:get("collections"), "off")
+    eq(RC.coll.Reads, nil, "shelf removed when turned off")
 
     -- v2.3 ----------------------------------------------------------------
     -- settings groups open as their own lists; removal settings ask before they turn on
