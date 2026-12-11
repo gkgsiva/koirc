@@ -695,8 +695,11 @@ M.done = done
 
 --- Local path of a file shown in Library folder `dir` (nil = straight in the download folder).
 function M.dest(cfg, dir, file)
-    if not dir or dir == "" then return cfg.base .. "/" .. file.name end
-    return cfg.base .. "/" .. util.safe_name(dir, "Folder") .. "/" .. file.name
+    -- the name again through safe_name: a catalog saved by v2.13 or older can hold a name cut in
+    -- the middle of a letter, which the Kindle refuses (v2.13.2)
+    local name = util.safe_name(file.name, "book")
+    if not dir or dir == "" then return cfg.base .. "/" .. name end
+    return cfg.base .. "/" .. util.safe_name(dir, "Folder") .. "/" .. name
 end
 
 local function present(path, file)

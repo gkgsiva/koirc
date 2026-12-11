@@ -83,7 +83,7 @@ function M.local_file(cfg, state, book, folder, exists)
         local rec = state.files and state.files[f.key]
         if rec then
             if folder then
-                local p = cfg.base .. "/" .. util.safe_name(folder, "Folder") .. "/" .. f.name
+                local p = cfg.base .. "/" .. util.safe_name(folder, "Folder") .. "/" .. util.safe_name(f.name, "book")
                 if rec[p] and exists(p) then return p end
             end
             local paths = {}
@@ -127,7 +127,8 @@ end
 local function realCandidates(cfg, book, file, folder)
     local out, seen = {}, {}
     local function add(dir)
-        local p = dir and (cfg.base .. "/" .. util.safe_name(dir, "Folder") .. "/" .. file.name) or (cfg.base .. "/" .. file.name)
+        local fname = util.safe_name(file.name, "book")
+        local p = dir and (cfg.base .. "/" .. util.safe_name(dir, "Folder") .. "/" .. fname) or (cfg.base .. "/" .. fname)
         if not seen[p] then seen[p] = true out[#out + 1] = p end
     end
     if folder then add(folder) end
@@ -393,13 +394,19 @@ function M.write_stubs(cloud_dir, stubs, hooks)
             pcall(hooks.cover, p, info.cover)
         end
     end
+    -- folders that still hold a wanted placeholder (a book whose stub was renamed keeps its folder)
+    local keep = {}
+    for p in pairs(stubs) do keep[(p:gsub("/[^/]*$", ""))] = true end
     for p in pairs(old) do
         if not stubs[p] and M.is_stub(cloud_dir, p) then
             if hooks.purge then pcall(hooks.purge, p) end
             os.remove(p)
-            -- its folder (cloud_dir/<key>), with anything KOReader kept next to it
+            -- its folder (cloud_dir/<key>), with anything KOReader kept next to it; v2.13.2: not
+            -- when the book's new placeholder is in it (that removed freshly written ones)
             local dir = p:gsub("/[^/]*$", "")
-            if M.is_stub(cloud_dir, dir) and dir ~= cloud_dir .. "/covers" then os.execute("rm -rf " .. shq(dir)) end
+            if M.is_stub(cloud_dir, dir) and dir ~= cloud_dir .. "/covers" and not keep[dir] then
+                os.execute("rm -rf " .. shq(dir))
+            end
         end
     end
     if not same(old, stubs) then util.save_table(index_path, stubs) end

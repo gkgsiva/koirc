@@ -474,6 +474,26 @@ test("v2.13.1: long Tamil names stay valid UTF-8; a missing file never reaches K
     assert(changed and changed.Shelf)
 end)
 
+test("v2.13.2: half letters from an old catalog are dropped; a renamed ☁ keeps its folder", function()
+    local broken = "அப்போலோ_தேசிகன" .. string.char(0xE0, 0xAF) .. ".pdf"  -- cut in the middle of "்"
+    eq(util.safe_name(broken), "அப்போலோ_தேசிகன.pdf")
+    eq(util.valid_utf8("a" .. string.char(0x80) .. "b" .. string.char(0xE0)), "ab")
+    eq(util.valid_utf8("சுஜாதா ☁"), "சுஜாதா ☁")
+    local sync = require("librarysync/sync")
+    eq(sync.dest({ base = "/b" }, "Sujatha", { name = broken }), "/b/Sujatha/அப்போலோ_தேசிகன.pdf")
+    -- write_stubs: the old (renamed) placeholder goes, its folder and the new one stay
+    local coll = require("librarysync/collections")
+    local dir = tmp .. "/cloud-rename"
+    local old_p, new_p = dir .. "/dl5/Old name ☁.html", dir .. "/dl5/New name ☁.html"
+    coll.write_stubs(dir, { [old_p] = { key = "dl5", title = "Old name" } })
+    assert(util.file_size(old_p), "old written")
+    coll.write_stubs(dir, { [new_p] = { key = "dl5", title = "New name" } })
+    assert(util.file_size(new_p), "new placeholder kept")
+    eq(util.file_size(old_p), nil, "old one removed")
+    coll.write_stubs(dir, {})
+    eq(util.file_size(new_p), nil, "gone when no longer wanted")
+end)
+
 test("v2.11 browse-only books in collections: ☁ placeholders, download in place, remove keeps ☁", function()
     local coll = require("librarysync/collections")
     local extras = require("librarysync/extras")
